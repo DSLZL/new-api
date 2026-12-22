@@ -21,10 +21,12 @@ import type { SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -32,6 +34,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { removeTrailingSlash } from './utils'
 import {
   type CatalogStore,
+  type PancakeExchange,
   type PairOrphanError,
   type PairResult,
   createWaffoPancakePair,
@@ -42,6 +45,9 @@ export type WaffoPancakeSettingsValues = {
   WaffoPancakeMerchantID: string
   WaffoPancakePrivateKey: string
   WaffoPancakeReturnURL: string
+  WaffoPancakeExchange: string
+  WaffoPancakeWiseConfigured: string
+  WaffoPancakeWiseToken: string
 }
 
 export interface WaffoPancakeBinding {
@@ -149,6 +155,7 @@ export function WaffoPancakeSettingsSection({
       preselect?: { storeID?: string; productID?: string }
     ) => {
       const serial = ++fetchSerialRef.current
+      setCatalog([])
       let stores: CatalogStore[]
       try {
         const body = await listWaffoPancakeCatalog(merchantID, privateKey)
@@ -245,8 +252,8 @@ export function WaffoPancakeSettingsSection({
   React.useEffect(() => {
     if (initialLoadRef.current) return
     if (!defaultValues.WaffoPancakeMerchantID.trim()) return
-    initialLoadRef.current = true
     const timer = window.setTimeout(() => {
+      initialLoadRef.current = true
       setPhase('verifying')
       void verifyAndFetchCatalog('', '')
     }, 0)
@@ -358,6 +365,26 @@ export function WaffoPancakeSettingsSection({
     ? formMerchantID.length > 0 && formPrivateKey.length > 0
     : hasSavedCreds
   const hasCatalog = catalog.length > 0
+  const currencies =
+    productsForChosenStore.find((p) => p.id === chosenProductID)?.currencies ??
+    []
+  const exchange: PancakeExchange = values.WaffoPancakeExchange
+    ? JSON.parse(values.WaffoPancakeExchange)
+    : {
+        enabled: false,
+        environment: 'prod',
+        source: 'frankfurter',
+        overrides: {},
+        tax_included: false,
+      }
+  const updateExchange = (change: Partial<PancakeExchange>) =>
+    onValueChange(
+      'WaffoPancakeExchange',
+      JSON.stringify({ ...exchange, ...change })
+    )
+  const wiseConfigured = values.WaffoPancakeWiseConfigured === 'true'
+  const wiseAvailable =
+    wiseConfigured || Boolean(values.WaffoPancakeWiseToken.trim())
 
   let bindStatusMessage: string
   if (!credsReady) {
@@ -601,6 +628,138 @@ export function WaffoPancakeSettingsSection({
               </div>
             ) : null}
           </div>
+        </div>
+        <div className='grid gap-4 border-t pt-4 lg:col-span-2'>
+          <div className='flex items-center justify-between gap-4'>
+            <Label htmlFor='pancake-exchange'>
+              {t('CNY-based wallet top-ups')}
+            </Label>
+            <Switch
+              id='pancake-exchange'
+              checked={exchange.enabled}
+              onCheckedChange={(enabled) => updateExchange({ enabled })}
+            />
+          </div>
+          <p className='text-muted-foreground text-sm'>
+            {t('Product currencies')} ·{' '}
+            {currencies.join(', ') ||
+              t('No supported currencies. Check the product in Waffo.')}
+          </p>
+          <div className='flex items-center justify-between gap-4'>
+            <Label htmlFor='pancake-test'>
+              {t('Test key · no wallet credit')}
+            </Label>
+            <Switch
+              id='pancake-test'
+              checked={exchange.environment === 'test'}
+              onCheckedChange={(test) =>
+                updateExchange({ environment: test ? 'test' : 'prod' })
+              }
+            />
+          </div>
+          {exchange.enabled && (
+            <>
+              <div className='grid gap-4 sm:grid-cols-2'>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='pancake-provider'>
+                    {t('Primary exchange rate source')}
+                  </Label>
+                  <Combobox
+                    id='pancake-provider'
+                    aria-label={t('Primary exchange rate source')}
+                    value={exchange.source}
+                    options={[
+                      { value: 'frankfurter', label: 'Frankfurter' },
+                      ...(wiseAvailable
+                        ? [{ value: 'wise', label: 'Wise' }]
+                        : []),
+                    ]}
+                    onValueChange={(source) => {
+                      if (source === 'wise' || source === 'frankfurter') {
+                        updateExchange({ source })
+                      }
+                    }}
+                  />
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='pancake-wise'>
+                    {t('Wise API token')} ·{' '}
+                    {wiseConfigured ? t('Configured') : t('Not configured')}
+                  </Label>
+                  <PasswordInput
+                    id='pancake-wise'
+                    autoComplete='new-password'
+                    placeholder={t('Leave blank to keep the existing key')}
+                    value={values.WaffoPancakeWiseToken}
+                    onChange={(e) =>
+                      onValueChange('WaffoPancakeWiseToken', e.target.value)
+                    }
+                  />
+                </div>
+              </div>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Only enter an authorized Wise token. If a source fails, the backup or a cached rate under 24 hours old is used.'
+                )}
+              </p>
+              {currencies.some((c) => c !== 'CNY') && (
+                <div className='grid gap-2'>
+                  <p className='text-sm'>
+                    {t(
+                      'Manual rates in CNY per unit. Leave blank for automatic rates.'
+                    )}
+                  </p>
+                  <div className='grid gap-3 sm:grid-cols-3'>
+                    {currencies
+                      .filter((c) => c !== 'CNY')
+                      .map((currency) => (
+                        <div key={currency} className='grid gap-1.5'>
+                          <Label htmlFor={`pancake-${currency}`}>
+                            {currency} → CNY
+                          </Label>
+                          <Input
+                            id={`pancake-${currency}`}
+                            inputMode='decimal'
+                            maxLength={33}
+                            pattern='[0-9]{1,16}([.][0-9]{1,16})?'
+                            placeholder={t('Automatic')}
+                            value={exchange.overrides?.[currency] ?? ''}
+                            onChange={(e) => {
+                              const overrides = { ...exchange.overrides }
+                              if (e.target.value) {
+                                overrides[currency] = e.target.value
+                              } else {
+                                delete overrides[currency]
+                              }
+                              updateExchange({ overrides })
+                            }}
+                          />
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+              <div className='flex items-center justify-between gap-4'>
+                <Label htmlFor='pancake-tax'>
+                  {t('Include tax in the quoted price')}
+                </Label>
+                <Switch
+                  id='pancake-tax'
+                  disabled
+                  checked={false}
+                  aria-describedby='pancake-tax-note'
+                />
+              </div>
+              <p
+                className='text-muted-foreground text-xs'
+                id='pancake-tax-note'
+              >
+                {t(
+                  'Tax-inclusive totals have not been verified with Waffo. Checkout may add tax.'
+                )}
+              </p>
+            </>
+          )}
         </div>
       </div>
     </div>

@@ -81,7 +81,7 @@ export async function requestPaymentAmount(
   return Number.parseFloat(response.data)
 }
 
-export function usePayment() {
+export function usePayment(pancakeExchange = false) {
   const [amount, setAmount] = useState<number>(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
@@ -90,6 +90,13 @@ export function usePayment() {
   const calculatePaymentAmount = useCallback(
     async (topupAmount: number, paymentType: string) => {
       try {
+        if (
+          pancakeExchange &&
+          (isWaffoPancakePayment(paymentType) || !Number.isInteger(topupAmount))
+        ) {
+          setAmount(0)
+          return
+        }
         setCalculating(true)
         const calculatedAmount = await requestPaymentAmount(
           topupAmount,
@@ -104,7 +111,7 @@ export function usePayment() {
         setCalculating(false)
       }
     },
-    []
+    [pancakeExchange]
   )
 
   // Process payment

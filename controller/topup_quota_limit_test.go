@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -17,6 +18,35 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestPancakeRejectsInvalidAmountBeforeCheckout(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	confirmPaymentComplianceForTest(t)
+	old, minimum := common.OptionMap, setting.WaffoPancakeMinTopUp
+	t.Cleanup(func() { common.OptionMap, setting.WaffoPancakeMinTopUp = old, minimum })
+	common.OptionMap = map[string]string{"WaffoPancakeExchange": `{"enabled":true}`}
+	setting.WaffoPancakeMinTopUp = 1
+	require.NoError(t, db.Create(&model.User{Id: 1234, Username: "full", Group: "default", Quota: common.MaxWalletQuota}).Error)
+	setupPancakeCheckout(t, func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, "/v1/graphql", r.URL.Path)
+		return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"stores":[{"id":%q,"status":"active","onetimeProducts":[{"id":%q,"status":"active","prices":[{"currency":"CNY"}]}]}]}}`, setting.WaffoPancakeStoreID, pancakeTestProduct)), nil
+	})
+	for _, v := range []string{"-1", "0", "1.001", "NaN", "0.99", "9999999999999999", "1"} {
+		var previous string
+		for _, handler := range []gin.HandlerFunc{RequestWaffoPancakeAmount, RequestWaffoPancakePay} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Set("id", 1234)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"direction":"pay","currency":"CNY","value":%q}`, v)))
+			handler(c)
+			assert.Contains(t, rec.Body.String(), `"message":"error"`)
+			if previous != "" {
+				assert.JSONEq(t, previous, rec.Body.String())
+			}
+			previous = rec.Body.String()
+		}
+	}
+}
 
 func TestTopUpQuotaValidation(t *testing.T) {
 	oldQuotaPerUnit := common.QuotaPerUnit

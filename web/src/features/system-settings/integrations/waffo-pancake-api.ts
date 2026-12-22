@@ -23,7 +23,16 @@ import { api } from '@/lib/api'
 // fall back to persisted OptionMap values, so returning admins don't
 // have to re-paste the private key (stripped from GET /api/option/).
 
+export interface PancakeExchange {
+  enabled: boolean
+  environment: 'prod' | 'test'
+  source: 'frankfurter' | 'wise'
+  overrides: Record<string, string> | null
+  tax_included: boolean
+}
+
 export interface CatalogProduct {
+  currencies: string[] | null
   id: string
   name: string
   status: string
@@ -64,9 +73,9 @@ export async function listWaffoPancakeCatalog(
   merchantID: string,
   privateKey: string
 ): Promise<CatalogResponse> {
-  const res = await api.get<CatalogResponse>(
+  const res = await api.post<CatalogResponse>(
     '/api/option/waffo-pancake/catalog',
-    { params: { merchant_id: merchantID, private_key: privateKey } }
+    { merchant_id: merchantID, private_key: privateKey }
   )
   return res.data
 }
@@ -90,6 +99,8 @@ export async function saveWaffoPancakeConfig(params: {
   returnURL: string
   storeID: string
   productID: string
+  exchange?: PancakeExchange
+  wiseToken: string
 }): Promise<SaveResponse> {
   const res = await api.post<SaveResponse>('/api/option/waffo-pancake/save', {
     merchant_id: params.merchantID,
@@ -97,6 +108,8 @@ export async function saveWaffoPancakeConfig(params: {
     return_url: params.returnURL,
     store_id: params.storeID,
     product_id: params.productID,
+    exchange: params.exchange,
+    wise_token: params.wiseToken,
   })
   return res.data
 }

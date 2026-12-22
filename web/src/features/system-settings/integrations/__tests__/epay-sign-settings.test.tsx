@@ -83,6 +83,9 @@ function PaymentFixture(props: { values: PaymentValues }) {
           WaffoPancakeMerchantID: '',
           WaffoPancakePrivateKey: '',
           WaffoPancakeReturnURL: '',
+          WaffoPancakeExchange: '',
+          WaffoPancakeWiseConfigured: '',
+          WaffoPancakeWiseToken: '',
         }}
         complianceDefaults={{
           confirmed: true,

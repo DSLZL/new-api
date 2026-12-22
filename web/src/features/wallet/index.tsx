@@ -96,7 +96,7 @@ export function Wallet(props: WalletProps) {
     processing,
     calculatePaymentAmount,
     processPayment,
-  } = usePayment()
+  } = usePayment(topupInfo?.waffo_pancake_exchange)
   const {
     affiliateLink,
     loading: affiliateLoading,
@@ -173,6 +173,13 @@ export function Wallet(props: WalletProps) {
   const handlePaymentMethodSelect = async (method: PaymentMethod) => {
     setSelectedPaymentMethod(method)
     setSelectedWaffoMethodIndex(null)
+    if (
+      topupInfo?.waffo_pancake_exchange &&
+      method.type === PAYMENT_TYPES.WAFFO_PANCAKE
+    ) {
+      setConfirmDialogOpen(true)
+      return
+    }
     setPaymentLoading(method.type)
 
     try {
@@ -306,6 +313,10 @@ export function Wallet(props: WalletProps) {
                   topupAmount={topupAmount}
                   onTopupAmountChange={handleTopupAmountChange}
                   paymentAmount={paymentAmount}
+                  exchangeSelected={
+                    topupInfo?.waffo_pancake_exchange &&
+                    getCurrentPaymentType() === PAYMENT_TYPES.WAFFO_PANCAKE
+                  }
                   calculating={calculating}
                   onPaymentMethodSelect={handlePaymentMethodSelect}
                   paymentLoading={paymentLoading}
@@ -359,6 +370,13 @@ export function Wallet(props: WalletProps) {
         topupAmount={topupAmount}
         paymentAmount={paymentAmount}
         paymentMethod={selectedPaymentMethod}
+        targetInTokens={currency?.quotaDisplayType === 'TOKENS'}
+        exchangeUserId={
+          topupInfo?.waffo_pancake_exchange &&
+          selectedPaymentMethod?.type === PAYMENT_TYPES.WAFFO_PANCAKE
+            ? (user?.id ?? 0)
+            : undefined
+        }
         calculating={calculating}
         processing={processing || waffoProcessing || pancakeProcessing}
         discountRate={getDiscountRate()}

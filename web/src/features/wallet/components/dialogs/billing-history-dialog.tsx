@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Search, Copy, Check, ChevronLeft, ChevronRight } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -45,7 +45,8 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatCurrencyFromUSD } from '@/lib/currency'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatCurrencyFromUSD, formatOrderAmount } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
@@ -54,6 +55,7 @@ import {
   getPaymentMethodName,
   formatTimestamp,
 } from '../../lib/billing'
+import { PancakeQuoteDetails } from '../pancake-quote-details'
 
 interface BillingHistoryDialogProps {
   open: boolean
@@ -64,7 +66,17 @@ export function BillingHistoryDialog({
   open,
   onOpenChange,
 }: BillingHistoryDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  const reasons: Record<string, string> = {
+    payment: t('Payment details do not match'),
+    payment_time: t('Missing or late payment time'),
+    amount: t('Payment amount mismatch'),
+    currency: t('Currency mismatch'),
+    duplicate: t('Duplicate payment'),
+    checkout_unknown: t('Checkout status unknown'),
+  }
   const {
     records,
     total,
@@ -79,6 +91,20 @@ export function BillingHistoryDialog({
     handleSearch,
     handleCompleteOrder,
   } = useBillingHistory()
+
+  const counting =
+    open &&
+    records.some(
+      (record) =>
+        record.pancake &&
+        record.status === 'pending' &&
+        (record.expires_at ?? 0) > now
+    )
+  useEffect(() => {
+    if (!counting) return
+    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [counting])
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
@@ -187,7 +213,17 @@ export function BillingHistoryDialog({
             {!loading && records.length > 0 && (
               <div className='space-y-3'>
                 {records.map((record) => {
-                  const statusConfig = getStatusConfig(record.status)
+                  const quote = record.pancake
+                  const remaining = (record.expires_at ?? 0) - now
+                  const pending = Boolean(
+                    quote && record.expires_at && record.status === 'pending'
+                  )
+                  const statusConfig = getStatusConfig(
+                    pending && remaining <= 0 ? 'expired' : record.status
+                  )
+                  const canComplete = quote
+                    ? quote.environment === 'prod' && record.status === 'paid'
+                    : record.status === 'pending'
                   return (
                     <div
                       key={record.id}
@@ -248,11 +284,13 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                            })}
+                            {quote
+                              ? formatNumber(Number(quote.credit), locale)
+                              : formatCurrencyFromUSD(record.amount, {
+                                  digitsLarge: 2,
+                                  digitsSmall: 2,
+                                  abbreviate: false,
+                                })}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -260,13 +298,48 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
+                            {quote
+                              ? formatOrderAmount(
+                                  quote.price,
+                                  quote.currency,
+                                  locale
+                                )
+                              : formatNumber(record.money)}
                           </div>
                         </div>
                       </div>
 
+                      {quote && (
+                        <div className='mt-3 space-y-2 border-t pt-3 text-xs'>
+                          {quote.environment === 'test' &&
+                            record.status !== 'test' && (
+                              <span>{t('Test payment')}</span>
+                            )}
+                          {record.expires_at && (
+                            <p>
+                              {t('Payment deadline')} ·{' '}
+                              {formatTimestamp(record.expires_at)}
+                              {pending && remaining > 0 && (
+                                <span className='ms-2 tabular-nums'>
+                                  {Math.floor(remaining / 60)}:
+                                  {String(remaining % 60).padStart(2, '0')}
+                                </span>
+                              )}
+                            </p>
+                          )}
+                          {isAdmin && record.pancake_review && (
+                            <p>{reasons[record.pancake_review]}</p>
+                          )}
+                          <details>
+                            <summary className='cursor-pointer py-1'>
+                              {t('Payment details')}
+                            </summary>
+                            <PancakeQuoteDetails quote={quote} />
+                          </details>
+                        </div>
+                      )}
                       {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
+                      {isAdmin && canComplete && (
                         <div className='mt-4 flex justify-end'>
                           <Button
                             size='sm'

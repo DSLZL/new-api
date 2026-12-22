@@ -1,14 +1,481 @@
 package controller
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type pancakeTestTransport func(*http.Request) (*http.Response, error)
+
+func (f pancakeTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestPancakeCountry(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	c.Request.RemoteAddr = "192.0.2.1:1234"
+	c.Request.Header.Set("CF-IPCountry", "hk")
+	t.Setenv("WAFFO_PANCAKE_CF_PROXIES", "")
+	assert.Empty(t, pancakeCountry(c))
+	t.Setenv("WAFFO_PANCAKE_CF_PROXIES", "198.51.100.0/24")
+	c.Request.Header.Set("X-Forwarded-For", "198.51.100.1")
+	assert.Empty(t, pancakeCountry(c))
+	c.Request.RemoteAddr = "198.51.100.1:1234"
+	assert.Equal(t, "HK", pancakeCountry(c))
+	c.Request.Header.Set("CF-IPCountry", "T1")
+	assert.Empty(t, pancakeCountry(c))
+}
+
+func TestPancakeSettingsAndCatalog(t *testing.T) {
+	previous := common.OptionMap
+	oldReturn := setting.WaffoPancakeReturnURL
+	t.Cleanup(func() { common.OptionMap = previous; setting.WaffoPancakeReturnURL = oldReturn })
+	common.OptionMap = map[string]string{}
+	body := `{"data":{"stores":[]}}`
+	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "/v1/graphql", req.URL.Path)
+		query, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		assert.Contains(t, string(query), "prices")
+		assert.NotContains(t, string(query), "mutation")
+		return pancakeTestResponse(200, body), nil
+	})
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	s, err := service.PancakeSettings()
+	require.NoError(t, err)
+	assert.False(t, s.Enabled)
+	assert.False(t, s.TaxIncluded)
+	assert.Equal(t, "frankfurter", s.Source)
+	store, product := setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID
+	save := func(token string) error {
+		return service.SaveWaffoPancakeConfig(t.Context(), setting.WaffoPancakeMerchantID, "", "", store, product, &s, token)
+	}
+	s.Enabled = true
+	s.Source = "wise"
+	s.Overrides = map[string]string{"USD": "7.2"}
+	require.NoError(t, save("wise-fixture"))
+	s.Source = "frankfurter"
+	require.NoError(t, save(""))
+	assert.Equal(t, "wise-fixture", common.OptionMap["WaffoPancakeWiseToken"])
+	s.TaxIncluded = true
+	require.Error(t, save("replacement"))
+	s, err = service.PancakeSettings()
+	require.NoError(t, err)
+	assert.True(t, s.Enabled)
+	assert.False(t, s.TaxIncluded)
+	assert.Equal(t, "7.2", s.Overrides["USD"])
+	assert.Equal(t, "wise-fixture", common.OptionMap["WaffoPancakeWiseToken"])
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/option/", nil)
+	GetOptions(ctx)
+	assert.NotContains(t, recorder.Body.String(), "wise-fixture")
+	assert.NotContains(t, recorder.Body.String(), "WaffoPancakeWiseToken")
+	assert.Contains(t, recorder.Body.String(), "WaffoPancakeExchange")
+	_, err = service.PancakeProductCurrencies(t.Context(), store, product)
+	require.Error(t, err)
+	body = fmt.Sprintf(`{"data":{"stores":[{"id":%q,"status":"active","onetimeProducts":[{"id":%q,"status":"active","prices":[{"currency":"CNY"},{"currency":"JPY"},{"currency":"GBP"},{"currency":"HKD"},{"currency":"USD"},{"currency":"EUR"},{"currency":"XXX"}]}]}]}}`, store, product)
+	currencies, err := service.PancakeProductCurrencies(t.Context(), store, product)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CNY", "EUR", "GBP", "HKD", "JPY", "USD"}, currencies)
+	_, err = service.PancakeProductCurrencies(t.Context(), store, "changed")
+	require.Error(t, err)
+	_, err = service.PancakeProductCurrencies(t.Context(), "changed", product)
+	require.Error(t, err)
+	body = strings.ReplaceAll(body, "active", "archived")
+	_, err = service.PancakeProductCurrencies(t.Context(), store, product)
+	require.Error(t, err)
+	body = `{"errors":[{"message":"catalog unavailable"}]}`
+	_, err = service.PancakeProductCurrencies(t.Context(), store, product)
+	require.Error(t, err)
+}
+
+const pancakeTestProduct = "PROD_1234567890123456789012"
+
+func TestPancakeQuotePrecision(t *testing.T) {
+	price, minTop, per := setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp, common.QuotaPerUnit
+	discounts := operation_setting.GetPaymentSetting().AmountDiscount
+	groups := common.TopupGroupRatio2JSONString()
+	unit := operation_setting.GetGeneralSetting().QuotaDisplayType
+	t.Cleanup(func() {
+		setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp, common.QuotaPerUnit = price, minTop, per
+		operation_setting.GetPaymentSetting().AmountDiscount = discounts
+		operation_setting.GetGeneralSetting().QuotaDisplayType = unit
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(groups))
+	})
+	setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp, common.QuotaPerUnit = 1, 1, 500000
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+	operation_setting.GetPaymentSetting().AmountDiscount = map[int]float64{100: 0.9}
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1,"vip":1.2}`))
+	cfg := service.PancakeExchangeSettings{Enabled: true}
+	for _, tc := range []struct {
+		currency, direction, input, rate, group, price string
+		quota                                          int
+	}{
+		{"USD", "target", "8", "7.2", "default", "1.12", 4032000},
+		{"USD", "pay", "1.39", "7.2", "default", "1.39", 5004000},
+		{"JPY", "target", "10", "0.047", "default", "213", 5005500},
+		{"JPY", "target", "9.40", "0.047", "default", "200", 4700000},
+		{"CNY", "pay", "10", "1", "default", "10.00", 5000000},
+		{"CNY", "target", "100", "1", "vip", "108.00", 50000000},
+	} {
+		q, err := pancakeQuote(WaffoPancakePayRequest{Direction: tc.direction, Currency: tc.currency, Value: tc.input}, tc.group, cfg, service.PancakeRate{CNY: decimal.RequireFromString(tc.rate)})
+		require.NoError(t, err)
+		assert.Equal(t, tc.price, q.Price)
+		assert.Equal(t, tc.quota, q.Quota)
+	}
+	for _, raw := range []string{"0", "-5", "NaN", "Inf", "1.001", "1e20", "0.99", "999999999999999"} {
+		_, err := pancakeQuote(WaffoPancakePayRequest{Direction: "pay", Currency: "CNY", Value: raw}, "default", cfg, service.PancakeRate{CNY: decimal.NewFromInt(1)})
+		require.Error(t, err, raw)
+	}
+}
+
+func TestPancakeWalletCheckout(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}))
+	user := model.User{Id: 9876, Username: "test", Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	confirmPaymentComplianceForTest(t)
+	previous := common.OptionMap
+	per, price := common.QuotaPerUnit, setting.WaffoPancakeUnitPrice
+	originalDisplay := operation_setting.GetGeneralSetting().QuotaDisplayType
+	t.Cleanup(func() {
+		common.OptionMap = previous
+		common.QuotaPerUnit, setting.WaffoPancakeUnitPrice = per, price
+		operation_setting.GetGeneralSetting().QuotaDisplayType = originalDisplay
+	})
+	common.QuotaPerUnit, setting.WaffoPancakeUnitPrice = 500000, 1
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+	common.OptionMap = map[string]string{"WaffoPancakeExchange": `{"enabled":true,"environment":"prod"}`}
+	expires := time.Now().Add(25 * time.Minute).UTC().Truncate(time.Second)
+	var calls int
+	var reject, timeout, multi, lookupFailed bool
+	var lookup string
+	var beforeReply func()
+	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/graphql":
+			query, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			if strings.Contains(string(query), "snapshotAmountDetails") {
+				if lookupFailed {
+					return nil, context.DeadlineExceeded
+				}
+				return pancakeTestResponse(200, lookup), nil
+			}
+			prices := `{"currency":"CNY"}`
+			if multi {
+				prices += `,{"currency":"USD"}`
+			}
+			return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"stores":[{"id":%q,"status":"active","onetimeProducts":[{"id":%q,"status":"active","prices":[%s]}]}]}}`, setting.WaffoPancakeStoreID, pancakeTestProduct, prices)), nil
+		case "/v1/actions/auth/issue-session-token":
+			return pancakeTestResponse(200, `{"data":{"token":"fixture"}}`), nil
+		case "/v1/actions/checkout/create-session":
+			calls++
+			if beforeReply != nil {
+				beforeReply()
+			}
+			if reject {
+				return pancakeTestResponse(400, `{"errors":[{"message":"rejected"}]}`), nil
+			}
+			if timeout {
+				return nil, context.DeadlineExceeded
+			}
+			var p struct {
+				Currency, ProductID string
+				ExpiresInSeconds    int
+				PriceSnapshot       struct{ Amount string }
+			}
+			if err := common.DecodeJson(req.Body, &p); err != nil {
+				return nil, err
+			}
+			if multi {
+				assert.Equal(t, "USD", p.Currency)
+				assert.Equal(t, "1.39", p.PriceSnapshot.Amount)
+			} else {
+				assert.Equal(t, "CNY", p.Currency)
+				assert.Equal(t, "10.01", p.PriceSnapshot.Amount)
+			}
+			assert.Equal(t, pancakeTestProduct, p.ProductID)
+			assert.Equal(t, 1800, p.ExpiresInSeconds)
+			return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"sessionId":"session","checkoutUrl":"https://checkout.invalid","expiresAt":%q}}`, expires.Format(time.RFC3339))), nil
+		}
+		return nil, fmt.Errorf("unexpected path %s", req.URL.Path)
+	})
+	invoke := func(req WaffoPancakePayRequest, action gin.HandlerFunc) string {
+		buf, err := common.Marshal(req)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(buf)))
+		c.Set("id", user.Id)
+		action(c)
+		return rec.Body.String()
+	}
+	req := WaffoPancakePayRequest{Direction: "pay", Value: "10.01", Currency: "CNY"}
+	var preview struct {
+		Data struct {
+			Confirmation string
+			Quote        model.PancakeQuote
+		}
+	}
+	body := invoke(req, RequestWaffoPancakeAmount)
+	require.NoError(t, common.UnmarshalJsonStr(body, &preview))
+	require.NotEmpty(t, preview.Data.Confirmation, body)
+	assert.Contains(t, invoke(req, RequestWaffoPancakePay), "Payment quote changed")
+	req.Confirmation = preview.Data.Confirmation
+	setting.WaffoPancakeUnitPrice = 2
+	assert.Contains(t, invoke(req, RequestWaffoPancakePay), "Payment quote changed")
+	setting.WaffoPancakeUnitPrice = 1
+	assert.Zero(t, calls)
+	require.Contains(t, invoke(req, RequestWaffoPancakePay), "checkout.invalid")
+	assert.Equal(t, 1, calls)
+	var order model.TopUp
+	require.NoError(t, db.First(&order).Error)
+	require.NotNil(t, order.Pancake)
+	assert.Equal(t, preview.Data.Quote, *order.Pancake)
+	assert.Equal(t, 5005000, order.Pancake.Quota)
+	assert.Equal(t, expires.Unix(), order.ExpiresAt)
+	assert.Equal(t, "session", order.PancakeSession)
+	for _, tc := range []struct {
+		id      int
+		admin   bool
+		visible bool
+	}{{user.Id, false, true}, {123, false, false}, {123, true, true}} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Set("id", tc.id)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/self", nil)
+		if tc.admin {
+			GetAllTopUps(ctx)
+		} else {
+			GetUserTopUps(ctx)
+		}
+		assert.Equal(t, tc.visible, strings.Contains(rec.Body.String(), order.TradeNo))
+		assert.NotContains(t, rec.Body.String(), "pancake_session")
+	}
+	view := order
+	presentPancakeOrders([]*model.TopUp{&view}, false, order.ExpiresAt-1)
+	assert.Equal(t, common.TopUpStatusPending, view.Status)
+	presentPancakeOrders([]*model.TopUp{&view}, false, order.ExpiresAt)
+	assert.Equal(t, common.TopUpStatusExpired, view.Status)
+	// The notification reaches us five minutes after expiry, with a signed on-time payment.
+	cutoff := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+	require.NoError(t, db.Model(&order).Updates(map[string]any{"create_time": cutoff.Unix() - 1800, "expires_at": cutoff.Unix()}).Error)
+	event := service.WaffoPancakeWebhookEvent{EventType: "order.completed", Mode: "prod", StoreID: setting.WaffoPancakeStoreID, Data: service.WaffoPancakeWebhookData{
+		OrderID: "ORD_1", OrderMerchantExternalID: order.TradeNo, OrderStatus: "completed", PaymentID: "PAY_1", PaymentStatus: "succeeded",
+		PaymentTimestamp: cutoff.Add(-time.Second).Format(time.RFC3339), MerchantProvidedBuyerIdentity: service.WaffoPancakeBuyerIdentityFromUserID(user.Id),
+		Currency: "CNY", Subtotal: "10.01", TaxAmount: "1.00", Total: "11.01", ChargedAmount: "11.01"}}
+	for _, tc := range []struct {
+		reason string
+		mutate func(*service.WaffoPancakeWebhookEvent)
+	}{
+		{"", func(e *service.WaffoPancakeWebhookEvent) { e.StoreID = "other" }},
+		{"", func(e *service.WaffoPancakeWebhookEvent) { e.Mode = "test" }},
+		{"", func(e *service.WaffoPancakeWebhookEvent) { e.Data.MerchantProvidedBuyerIdentity = "other" }},
+		{"currency", func(e *service.WaffoPancakeWebhookEvent) { e.Data.Currency = "USD" }},
+		{"amount", func(e *service.WaffoPancakeWebhookEvent) { e.Data.Subtotal = "10.00" }},
+		{"payment", func(e *service.WaffoPancakeWebhookEvent) { e.Data.PaymentStatus = "failed" }},
+		{"payment_time", func(e *service.WaffoPancakeWebhookEvent) { e.Data.PaymentTimestamp = cutoff.Format(time.RFC3339) }},
+		{"payment_time", func(e *service.WaffoPancakeWebhookEvent) { e.Data.PaymentTimestamp = "" }},
+	} {
+		bad := event
+		tc.mutate(&bad)
+		_, err := service.VerifyPancakePayment(t.Context(), &bad)
+		require.ErrorIs(t, err, service.ErrPancakeUnverified)
+		current := model.GetTopUpByTradeNo(order.TradeNo)
+		require.NotNil(t, current)
+		assert.Equal(t, tc.reason, current.PancakeReview)
+		require.Error(t, model.ManualCompleteTopUp(order.TradeNo, ""))
+	}
+	_, err := service.VerifyConfiguredWaffoPancakeWebhook(`{"mode":"prod"}`, "invalid")
+	require.Error(t, err)
+	event.Data.Subtotal = ""
+	lookupFailed = true
+	_, err = service.VerifyPancakePayment(t.Context(), &event)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, service.ErrPancakeUnverified)
+	lookupFailed = false
+	lookup = fmt.Sprintf(`{"data":{"payment":{"id":"PAY_1","orderId":"ORD_1","orderMerchantExternalId":%q,"status":"succeeded","refundStatus":"none","snapshotAmountDetails":{"currency":"CNY","subtotal":"10.01","taxAmount":"1.00","total":"11.01"}}}}`, order.TradeNo)
+	trade, err := service.VerifyPancakePayment(t.Context(), &event)
+	require.NoError(t, err)
+	assert.Equal(t, order.TradeNo, trade)
+	require.NoError(t, model.RechargeWaffoPancake(trade))
+	trade, err = service.VerifyPancakePayment(t.Context(), &event)
+	require.NoError(t, err)
+	assert.Empty(t, trade)
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 5005000, user.Quota)
+	reject = true
+	assert.Contains(t, invoke(req, RequestWaffoPancakePay), "Failed to start payment")
+	var failed model.TopUp
+	require.NoError(t, db.Last(&failed).Error)
+	assert.Equal(t, common.TopUpStatusFailed, failed.Status)
+	reject, timeout = false, true
+	assert.Contains(t, invoke(req, RequestWaffoPancakePay), "Failed to start payment")
+	var unknown model.TopUp
+	require.NoError(t, db.Last(&unknown).Error)
+	assert.Equal(t, "checkout_unknown", unknown.PancakeReview)
+	assert.Equal(t, common.TopUpStatusPending, unknown.Status)
+	assert.Equal(t, 3, calls)
+	event.Data.Subtotal = "10.01"
+	event.Data.PaymentTimestamp = time.Now().UTC().Format(time.RFC3339)
+	event.Data.OrderMerchantExternalID = unknown.TradeNo
+	_, err = service.VerifyPancakePayment(t.Context(), &event)
+	require.ErrorIs(t, err, service.ErrPancakeUnverified)
+	unknown = model.TopUp{}
+	require.NoError(t, db.Last(&unknown).Error)
+	assert.Equal(t, "duplicate", unknown.PancakeReview)
+
+	// A payment can reach the webhook before the checkout request returns an error.
+	beforeReply = func() {
+		var early model.TopUp
+		require.NoError(t, db.Last(&early).Error)
+		event.Data.OrderMerchantExternalID = early.TradeNo
+		event.Data.PaymentID = "PAY_early"
+		event.Data.PaymentTimestamp = time.Now().UTC().Format(time.RFC3339)
+		trade, err := service.VerifyPancakePayment(t.Context(), &event)
+		require.NoError(t, err)
+		require.NoError(t, model.RechargeWaffoPancake(trade))
+	}
+	assert.Contains(t, invoke(req, RequestWaffoPancakePay), "Failed to start payment")
+	beforeReply = nil
+	early := model.GetTopUpByTradeNo(event.Data.OrderMerchantExternalID)
+	require.NotNil(t, early)
+	assert.Equal(t, common.TopUpStatusSuccess, early.Status)
+	assert.Empty(t, early.PancakeReview)
+	assert.Equal(t, 4, calls)
+	timeout = false
+
+	for _, mode := range []string{"test", "prod"} {
+		common.OptionMap["WaffoPancakeExchange"] = fmt.Sprintf(`{"enabled":true,"environment":%q,"overrides":{"USD":"7.20"}}`, mode)
+		multi = true
+		assert.Contains(t, invoke(WaffoPancakePayRequest{Direction: "currencies"}, RequestWaffoPancakeAmount), `["CNY","USD"]`)
+		req = WaffoPancakePayRequest{Direction: "pay", Value: "1.39", Currency: "USD"}
+		body = invoke(req, RequestWaffoPancakeAmount)
+		require.NoError(t, common.UnmarshalJsonStr(body, &preview))
+		require.Equal(t, "10.008", preview.Data.Quote.Credit)
+		req.Confirmation = preview.Data.Confirmation
+		multi = false
+		assert.Contains(t, invoke(req, RequestWaffoPancakePay), "unavailable")
+		multi = true
+		require.Contains(t, invoke(req, RequestWaffoPancakePay), "checkout.invalid")
+		var usd model.TopUp
+		require.NoError(t, db.Last(&usd).Error)
+		common.OptionMap["WaffoPancakeExchange"] = `{"enabled":false,"source":"wise","overrides":{"USD":"7.30"}}`
+		assert.Contains(t, invoke(req, RequestWaffoPancakePay), "Payment quote changed")
+		assert.Contains(t, invoke(WaffoPancakePayRequest{Amount: 10}, RequestWaffoPancakeAmount), "10.00")
+		event.Mode = mode
+		event.Data.OrderMerchantExternalID = usd.TradeNo
+		event.Data.PaymentID = "PAY_" + mode
+		event.Data.PaymentTimestamp = time.Now().UTC().Format(time.RFC3339)
+		event.Data.Currency = "USD"
+		event.Data.Subtotal, event.Data.TaxAmount, event.Data.Total, event.Data.ChargedAmount = "1.39", "0.11", "1.50", "1.50"
+		trade, err := service.VerifyPancakePayment(t.Context(), &event)
+		require.NoError(t, err)
+		view := model.GetTopUpByTradeNo(usd.TradeNo)
+		require.NotNil(t, view)
+		presentPancakeOrders([]*model.TopUp{view}, true, time.Now().Unix())
+		require.Equal(t, "7.2", view.Pancake.Rate)
+		if mode == "test" {
+			assert.Empty(t, trade)
+			assert.Equal(t, "test", view.Status)
+			require.Error(t, model.ManualCompleteTopUp(usd.TradeNo, ""))
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, 10010000, user.Quota)
+			continue
+		}
+		require.Equal(t, "paid", view.Status)
+		require.Equal(t, usd.TradeNo, trade)
+		require.NoError(t, model.ManualCompleteTopUp(usd.TradeNo, ""))
+		require.NoError(t, model.RechargeWaffoPancake(usd.TradeNo))
+		require.NoError(t, db.First(&user, user.Id).Error)
+		assert.Equal(t, 15014000, user.Quota)
+	}
+}
+
+func setupPancakeCheckout(t *testing.T, handler pancakeTestTransport) {
+	t.Helper()
+	client := http.DefaultClient
+	id, key, store, product := setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey, setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID
+	t.Cleanup(func() {
+		http.DefaultClient = client
+		setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = id, key
+		setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID = store, product
+	})
+	setting.WaffoPancakeMerchantID = "MER_1234567890123456789012"
+	setting.WaffoPancakePrivateKey, _ = newEpayRSAKeyPairForTest(t)
+	setting.WaffoPancakeStoreID = "STO_1234567890123456789012"
+	setting.WaffoPancakeProductID = pancakeTestProduct
+	http.DefaultClient = &http.Client{Transport: handler}
+}
+
+func pancakeTestResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestWaffoPancakeCheckoutCurrencies(t *testing.T) {
+	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/graphql":
+			return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"stores":[{"id":%q,"status":"active","onetimeProducts":[{"id":%q,"status":"active","prices":[{"currency":"CNY"}]}]}]}}`, setting.WaffoPancakeStoreID, pancakeTestProduct)), nil
+		case "/v1/actions/auth/issue-session-token":
+			return pancakeTestResponse(200, `{"data":{"token":"fixture"}}`), nil
+		case "/v1/actions/checkout/create-session":
+			var body struct{ ProductID, Currency string }
+			if err := common.DecodeJson(req.Body, &body); err != nil {
+				return nil, err
+			}
+			if body.ProductID == pancakeTestProduct && body.Currency != "CNY" {
+				return pancakeTestResponse(400, fmt.Sprintf(`{"errors":[{"message":"Currency %s is not supported for this product"}]}`, body.Currency)), nil
+			}
+			if body.ProductID != pancakeTestProduct {
+				assert.Equal(t, "USD", body.Currency)
+			}
+			return pancakeTestResponse(200, `{"data":{"sessionId":"session","checkoutUrl":"https://checkout.invalid"}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected request: %s", req.URL.Path)
+		}
+	})
+	catalog, err := service.ListWaffoPancakeCatalog(t.Context(), setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey)
+	require.NoError(t, err)
+	require.Len(t, catalog.Stores, 1)
+	require.Len(t, catalog.Stores[0].OnetimeProducts, 1)
+	params := &service.WaffoPancakeCreateSessionParams{
+		ProductID: catalog.Stores[0].OnetimeProducts[0].ID, BuyerIdentity: "fixture", OrderMerchantExternalID: "WAFFO_PANCAKE-1",
+	}
+	_, err = service.CreateWaffoPancakeCheckoutSession(t.Context(), params)
+	require.ErrorContains(t, err, "Currency USD is not supported for this product")
+	params.Currency = "CNY"
+	_, err = service.CreateWaffoPancakeCheckoutSession(t.Context(), params)
+	require.NoError(t, err)
+	params.Currency = ""
+	params.ProductID = "PROD_2222222222222222222222"
+	for _, trade := range []string{"WAFFO_PANCAKE-2", "WAFFO_PANCAKE_SUB-1"} {
+		params.OrderMerchantExternalID = trade
+		_, err = service.CreateWaffoPancakeCheckoutSession(t.Context(), params)
+		require.NoError(t, err)
+	}
+}
 
 func TestFormatWaffoPancakeAmount_UsesDisplayPriceString(t *testing.T) {
 	testCases := []struct {

@@ -635,3 +635,22 @@ export function formatLocalCurrencyAmount(
 
   return formatCurrencyValue(amount, merged, meta)
 }
+
+// Keep the exact order currency and decimal precision, independent of the site's display rate.
+export function formatOrderAmount(
+  amount: string,
+  currency: string,
+  locale?: string
+) {
+  const digits = amount.split('.')[1]?.length ?? 0
+  const formatter = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency,
+    currencyDisplay: 'code',
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })
+  // ECMA-402 accepts decimal strings without a lossy Number conversion.
+  const format = formatter.format as (value: string | number) => string
+  return format(amount)
+}

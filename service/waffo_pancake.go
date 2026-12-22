@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	pancake "github.com/waffo-com/waffo-pancake-sdk-go"
@@ -20,6 +23,7 @@ type WaffoPancakePriceSnapshot struct {
 // BuyerIdentity must be stable per user (see WaffoPancakeBuyerIdentityFromUserID).
 // OrderMerchantExternalID = our trade_no; Pancake echoes it back in webhooks.
 type WaffoPancakeCreateSessionParams struct {
+	Currency                string
 	ProductID               string
 	BuyerIdentity           string
 	PriceSnapshot           *WaffoPancakePriceSnapshot
@@ -53,6 +57,13 @@ type WaffoPancakeWebhookEvent struct {
 }
 
 type WaffoPancakeWebhookData struct {
+	OrderStatus      string
+	PaymentID        string
+	PaymentStatus    string
+	PaymentTimestamp string
+	ChargedAmount    string
+	Subtotal         string
+	Total            string
 	// OrderID = Pancake ORD_* (logs); OrderMerchantExternalID = our trade_no (lookup).
 	OrderID                       string
 	OrderMerchantExternalID       string
@@ -93,6 +104,8 @@ func newWaffoPancakeClientFromCreds(merchantID, privateKey string) (*pancake.Cli
 	})
 }
 
+var ErrPancakeRejected = errors.New("Pancake rejected the checkout request")
+
 // CreateWaffoPancakeCheckoutSession creates an Authenticated-mode checkout
 // session: the order is bound to BuyerIdentity (stable per user) so it stays
 // attributable even if the buyer edits the email on Waffo's checkout form.
@@ -114,10 +127,14 @@ func CreateWaffoPancakeCheckoutSession(ctx context.Context, params *WaffoPancake
 		return nil, fmt.Errorf("build Waffo Pancake client: %w", err)
 	}
 
+	currency := params.Currency
+	if currency == "" {
+		currency = "USD"
+	}
 	sdkParams := pancake.AuthenticatedCheckoutParams{
 		CreateCheckoutSessionParams: pancake.CreateCheckoutSessionParams{
 			ProductID:               params.ProductID,
-			Currency:                "USD",
+			Currency:                currency,
 			BuyerEmail:              optionalString(params.BuyerEmail),
 			ExpiresInSeconds:        params.ExpiresInSeconds,
 			OrderMerchantExternalID: optionalString(params.OrderMerchantExternalID),
@@ -133,6 +150,10 @@ func CreateWaffoPancakeCheckoutSession(ctx context.Context, params *WaffoPancake
 
 	session, err := client.Checkout.Authenticated.Create(ctx, sdkParams)
 	if err != nil {
+		var rejection *pancake.Error
+		if errors.As(err, &rejection) && rejection.Status >= 400 && rejection.Status < 500 && rejection.Status != 408 && rejection.Status != 429 {
+			return nil, fmt.Errorf("%w: %w", ErrPancakeRejected, err)
+		}
 		return nil, err
 	}
 	if session == nil || strings.TrimSpace(session.CheckoutURL) == "" || strings.TrimSpace(session.SessionID) == "" {
@@ -165,12 +186,24 @@ func WaffoPancakeBuyerIdentityFromUserID(userID int) string {
 // VerifyConfiguredWaffoPancakeWebhook verifies the signature header. The SDK
 // picks the matching test / prod public key from the payload's `mode` field.
 func VerifyConfiguredWaffoPancakeWebhook(payload string, signatureHeader string) (*WaffoPancakeWebhookEvent, error) {
-	evt, err := pancake.VerifyWebhookTyped[pancake.WebhookEventData](payload, signatureHeader, nil)
+	return verifyPancakeWebhook(payload, signatureHeader, nil)
+}
+
+func verifyPancakeWebhook(payload, signatureHeader string, options *pancake.VerifyWebhookOptions) (*WaffoPancakeWebhookEvent, error) {
+	// These fields were introduced after the pinned SDK's WebhookEventData.
+	type paymentData struct {
+		pancake.WebhookEventData
+		PaymentTimestamp string                                       `json:"paymentTimestamp"`
+		ChargedAmount    string                                       `json:"chargedAmount"`
+		ListPrice        *struct{ Subtotal, Total, TaxAmount string } `json:"listPrice"`
+	}
+	evt, err := pancake.VerifyWebhookTyped[paymentData](payload, signatureHeader, options)
 	if err != nil {
 		return nil, err
 	}
-	if storeID := strings.TrimSpace(setting.WaffoPancakeStoreID); storeID == "" || evt.StoreID != storeID {
-		return nil, fmt.Errorf("Waffo Pancake webhook store mismatch")
+	// Wallet payments are matched to the store captured on the order, even after rebinding.
+	if evt.StoreID == "" {
+		return nil, fmt.Errorf("missing Waffo Pancake webhook store")
 	}
 	identity := ""
 	if evt.Data.MerchantProvidedBuyerIdentity != nil {
@@ -180,6 +213,16 @@ func VerifyConfiguredWaffoPancakeWebhook(payload string, signatureHeader string)
 	if evt.Data.OrderMerchantExternalID != nil {
 		externalID = *evt.Data.OrderMerchantExternalID
 	}
+	value := func(v *string) string {
+		if v == nil {
+			return ""
+		}
+		return *v
+	}
+	subtotal, total, tax := value(evt.Data.Subtotal), value(evt.Data.Total), evt.Data.TaxAmount
+	if p := evt.Data.ListPrice; p != nil {
+		subtotal, total, tax = p.Subtotal, p.Total, p.TaxAmount
+	}
 	return &WaffoPancakeWebhookEvent{
 		ID:        evt.ID,
 		Timestamp: evt.Timestamp,
@@ -188,50 +231,28 @@ func VerifyConfiguredWaffoPancakeWebhook(payload string, signatureHeader string)
 		StoreID:   evt.StoreID,
 		Mode:      string(evt.Mode),
 		Data: WaffoPancakeWebhookData{
-			OrderID:                       evt.Data.OrderID,
-			OrderMerchantExternalID:       externalID,
-			BuyerEmail:                    evt.Data.BuyerEmail,
-			Currency:                      evt.Data.Currency,
-			Amount:                        evt.Data.Amount,
-			TaxAmount:                     evt.Data.TaxAmount,
+			OrderID:                 evt.Data.OrderID,
+			OrderMerchantExternalID: externalID,
+			BuyerEmail:              evt.Data.BuyerEmail,
+			Currency:                evt.Data.Currency,
+			Amount:                  evt.Data.Amount,
+			TaxAmount:               tax,
+			Subtotal:                subtotal, Total: total,
+			PaymentTimestamp: evt.Data.PaymentTimestamp, ChargedAmount: evt.Data.ChargedAmount,
+			OrderStatus: value(evt.Data.OrderStatus), PaymentStatus: value(evt.Data.PaymentStatus), PaymentID: value(evt.Data.PaymentID),
 			ProductName:                   evt.Data.ProductName,
 			MerchantProvidedBuyerIdentity: identity,
 		},
 	}, nil
 }
 
-// ResolveWaffoPancakeTradeNo maps a verified webhook event to a local TopUp
-// trade_no via OrderMerchantExternalID, and rejects buyer-identity mismatches.
-func ResolveWaffoPancakeTradeNo(event *WaffoPancakeWebhookEvent) (string, error) {
-	if event == nil {
-		return "", fmt.Errorf("missing webhook event")
-	}
-	tradeNo := strings.TrimSpace(event.Data.OrderMerchantExternalID)
-	if tradeNo == "" {
-		return "", fmt.Errorf("missing webhook orderMerchantExternalId")
-	}
-	topUp := model.GetTopUpByTradeNo(tradeNo)
-	if topUp == nil || topUp.PaymentProvider != model.PaymentProviderWaffoPancake {
-		return "", fmt.Errorf("waffo pancake order not found for tradeNo=%s", tradeNo)
-	}
-	expectedIdentity := WaffoPancakeBuyerIdentityFromUserID(topUp.UserId)
-	actualIdentity := strings.TrimSpace(event.Data.MerchantProvidedBuyerIdentity)
-	if actualIdentity != expectedIdentity {
-		return "", fmt.Errorf(
-			"waffo pancake buyer identity mismatch for tradeNo=%s: expected=%q actual=%q",
-			tradeNo,
-			expectedIdentity,
-			actualIdentity,
-		)
-	}
-	return tradeNo, nil
-}
+// ErrPancakeUnverified marks an invalid or mismatched payment that must not be retried as a database outage.
+var ErrPancakeUnverified = errors.New("payment verification required")
 
-// ResolveWaffoPancakeSubscriptionTradeNo is the SubscriptionOrder counterpart
-// of ResolveWaffoPancakeTradeNo.
+// ResolveWaffoPancakeSubscriptionTradeNo verifies the current store and subscription buyer.
 func ResolveWaffoPancakeSubscriptionTradeNo(event *WaffoPancakeWebhookEvent) (string, error) {
-	if event == nil {
-		return "", fmt.Errorf("missing webhook event")
+	if event == nil || event.StoreID == "" || event.StoreID != strings.TrimSpace(setting.WaffoPancakeStoreID) {
+		return "", fmt.Errorf("Waffo Pancake webhook store mismatch")
 	}
 	tradeNo := strings.TrimSpace(event.Data.OrderMerchantExternalID)
 	if tradeNo == "" {
@@ -394,7 +415,7 @@ func CreateWaffoPancakePrimaryPair(ctx context.Context, merchantID, privateKey, 
 // at the end of the configuration flow via model.UpdateOptionsBulk (single
 // DB transaction). A blank privateKey is treated as "keep current"
 // (Stripe-style API-secret UX) and is omitted from the bulk payload.
-func SaveWaffoPancakeConfig(ctx context.Context, merchantID, privateKey, returnURL, storeID, productID string) error {
+func SaveWaffoPancakeConfig(ctx context.Context, merchantID, privateKey, returnURL, storeID, productID string, exchange *PancakeExchangeSettings, wiseToken string) error {
 	merchantID = strings.TrimSpace(merchantID)
 	storeID = strings.TrimSpace(storeID)
 	productID = strings.TrimSpace(productID)
@@ -410,6 +431,22 @@ func SaveWaffoPancakeConfig(ctx context.Context, merchantID, privateKey, returnU
 	if pk := strings.TrimSpace(privateKey); pk != "" {
 		values["WaffoPancakePrivateKey"] = pk
 	}
+	if exchange != nil {
+		if err := exchange.Validate(); err != nil {
+			return err
+		}
+		encoded, err := common.Marshal(exchange)
+		if err != nil {
+			return err
+		}
+		values["WaffoPancakeExchange"] = string(encoded)
+	}
+	if token := strings.TrimSpace(wiseToken); token != "" {
+		if len(token) > 4096 || strings.ContainsAny(token, " \r\n\t") {
+			return fmt.Errorf("invalid Wise credential")
+		}
+		values["WaffoPancakeWiseToken"] = token
+	}
 	if err := model.UpdateOptionsBulk(values); err != nil {
 		return fmt.Errorf("persist Waffo Pancake config: %w", err)
 	}
@@ -417,6 +454,10 @@ func SaveWaffoPancakeConfig(ctx context.Context, merchantID, privateKey, returnU
 }
 
 type WaffoPancakeCatalogProduct struct {
+	Currencies []string `json:"currencies"`
+	Prices     []struct {
+		Currency string `json:"currency"`
+	} `json:"prices"`
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Status string `json:"status"`
@@ -462,6 +503,7 @@ func ListWaffoPancakeCatalog(ctx context.Context, merchantID, privateKey string)
 					id
 					name
 					status
+					prices { currency }
 				}
 			}
 		}`,
@@ -480,6 +522,14 @@ func ListWaffoPancakeCatalog(ctx context.Context, merchantID, privateKey string)
 		active := stores[i].OnetimeProducts[:0]
 		for _, p := range stores[i].OnetimeProducts {
 			if strings.EqualFold(strings.TrimSpace(p.Status), "active") {
+				if strings.EqualFold(strings.TrimSpace(stores[i].Status), "active") {
+					for _, price := range p.Prices {
+						if slices.Contains(pancakeCurrencies, price.Currency) && !slices.Contains(p.Currencies, price.Currency) {
+							p.Currencies = append(p.Currencies, price.Currency)
+						}
+					}
+					slices.Sort(p.Currencies)
+				}
 				active = append(active, p)
 			}
 		}

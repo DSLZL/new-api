@@ -56,7 +56,8 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 
 	// Waffo Pancake is displayed above the standard Waffo gateway.
-	enableWaffoPancake := isWaffoPancakeTopUpEnabled()
+	pancake, pancakeErr := service.PancakeSettings()
+	enableWaffoPancake := isWaffoPancakeTopUpEnabled() && pancakeErr == nil
 	if enableWaffoPancake {
 		hasWaffoPancake := false
 		for _, method := range payMethods {
@@ -99,6 +100,7 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 
 	data := gin.H{
+		"waffo_pancake_exchange":           enableWaffoPancake && pancake.Enabled,
 		"enable_online_topup":              isEpayTopUpEnabled(),
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
 		"enable_creem_topup":               isCreemTopUpEnabled(),
@@ -556,6 +558,27 @@ func RequestAmount(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
 }
 
+func presentPancakeOrders(orders []*model.TopUp, admin bool, now int64) {
+	for _, order := range orders {
+		if order.Pancake == nil {
+			continue
+		}
+		if order.Status == common.TopUpStatusPending {
+			switch {
+			case order.PancakeReview != "":
+				order.Status = "review"
+			case order.PancakePayment != nil && order.Pancake.Environment == "prod":
+				order.Status = "paid"
+			case now >= order.ExpiresAt:
+				order.Status = common.TopUpStatusExpired
+			}
+		}
+		if !admin {
+			order.PancakeReview = ""
+		}
+	}
+}
+
 func GetUserTopUps(c *gin.Context) {
 	userId := c.GetInt("id")
 	pageInfo := common.GetPageQuery(c)
@@ -577,6 +600,7 @@ func GetUserTopUps(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
+	presentPancakeOrders(topups, false, time.Now().Unix())
 	pageInfo.SetItems(topups)
 	common.ApiSuccess(c, pageInfo)
 }
@@ -602,6 +626,7 @@ func GetAllTopUps(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
+	presentPancakeOrders(topups, true, time.Now().Unix())
 	pageInfo.SetItems(topups)
 	common.ApiSuccess(c, pageInfo)
 }

@@ -45,7 +45,41 @@ export type CreemPaymentResponse = ApiResponse<{ checkout_url: string }>
 export type WaffoPaymentResponse = ApiResponse<
   { payment_url?: string } | string
 >
+export interface PancakeInput {
+  direction: 'target' | 'pay'
+  currency: string
+  value: string
+}
+
+export interface PancakeCurrencies {
+  currencies: string[]
+  country: string
+  environment: 'prod' | 'test'
+}
+
+export interface PancakeQuote {
+  exchange: boolean
+  environment: 'prod' | 'test'
+  currency: string
+  price: string
+  credit: string
+  quota: number
+  rate: string
+  source: 'CNY' | 'legacy' | 'manual' | 'wise' | 'frankfurter'
+  rate_date?: string
+  fetched_at?: number
+  cached?: boolean
+  cny?: string
+  tax_included: boolean
+}
+
+export interface PancakePreview {
+  confirmation: string
+  quote: PancakeQuote
+}
+
 export type WaffoPancakePaymentResponse = ApiResponse<
+  | PancakePreview
   | {
       checkout_url?: string
       session_id?: string
@@ -148,6 +182,7 @@ export interface TopupInfo {
   waffo_min_topup?: number
   /** Whether Waffo Pancake topup is enabled */
   enable_waffo_pancake_topup?: boolean
+  waffo_pancake_exchange?: boolean
   /** Minimum topup amount for Waffo Pancake */
   waffo_pancake_min_topup?: number
   /** Whether redemption code usage is enabled */
@@ -199,10 +234,9 @@ export interface WaffoPaymentRequest {
 /**
  * Waffo Pancake payment request parameters
  */
-export interface WaffoPancakePaymentRequest {
-  /** Topup amount */
-  amount: number
-}
+export type WaffoPancakePaymentRequest =
+  | { amount: number }
+  | (PancakeInput & { confirmation: string })
 
 /**
  * Amount calculation request
@@ -247,7 +281,14 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired'
+export type TopupStatus =
+  | 'success'
+  | 'pending'
+  | 'expired'
+  | 'failed'
+  | 'test'
+  | 'review'
+  | 'paid'
 
 /**
  * Topup billing record
@@ -271,6 +312,9 @@ export interface TopupRecord {
   complete_time?: number
   /** Payment status */
   status: TopupStatus
+  pancake?: PancakeQuote
+  expires_at?: number
+  pancake_review?: string
 }
 
 /**

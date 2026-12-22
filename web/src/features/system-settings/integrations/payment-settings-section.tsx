@@ -190,6 +190,9 @@ const paymentSchema = z.object({
   WaffoPancakeMerchantID: z.string(),
   WaffoPancakePrivateKey: z.string(),
   WaffoPancakeReturnURL: z.string(),
+  WaffoPancakeExchange: z.string(),
+  WaffoPancakeWiseConfigured: z.string(),
+  WaffoPancakeWiseToken: z.string(),
 })
 
 type PaymentFormValues = z.infer<typeof paymentSchema>
@@ -747,6 +750,8 @@ export function PaymentSettingsSection({
     }
 
     const hasWaffoPancakeChanges =
+      values.WaffoPancakeExchange !== initialRef.current.WaffoPancakeExchange ||
+      values.WaffoPancakeWiseToken.trim().length > 0 ||
       sanitized.WaffoPancakeMerchantID !== initial.WaffoPancakeMerchantID ||
       sanitized.WaffoPancakePrivateKey.length > 0 ||
       sanitized.WaffoPancakeReturnURL !== initial.WaffoPancakeReturnURL ||
@@ -783,6 +788,10 @@ export function PaymentSettingsSection({
         returnURL: sanitized.WaffoPancakeReturnURL,
         storeID: waffoPancakeSelection.storeID,
         productID: waffoPancakeSelection.productID,
+        exchange: values.WaffoPancakeExchange
+          ? JSON.parse(values.WaffoPancakeExchange)
+          : undefined,
+        wiseToken: values.WaffoPancakeWiseToken.trim(),
       })
 
       if (
@@ -795,6 +804,8 @@ export function PaymentSettingsSection({
           storeID: saved.store_id,
           productID: saved.product_id,
         }
+        form.setValue('WaffoPancakeWiseToken', '')
+        form.setValue('WaffoPancakePrivateKey', '')
         setWaffoPancakeSavedBinding(savedBinding)
         setWaffoPancakeSelection(savedBinding)
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
@@ -842,6 +853,9 @@ export function PaymentSettingsSection({
     WaffoPancakeMerchantID: currentFormValues.WaffoPancakeMerchantID,
     WaffoPancakePrivateKey: currentFormValues.WaffoPancakePrivateKey,
     WaffoPancakeReturnURL: currentFormValues.WaffoPancakeReturnURL,
+    WaffoPancakeExchange: currentFormValues.WaffoPancakeExchange,
+    WaffoPancakeWiseToken: currentFormValues.WaffoPancakeWiseToken,
+    WaffoPancakeWiseConfigured: currentFormValues.WaffoPancakeWiseConfigured,
   }
 
   return (

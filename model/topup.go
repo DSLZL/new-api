@@ -12,17 +12,49 @@ import (
 	"gorm.io/gorm"
 )
 
+// PancakeQuote records the confirmed price independently of mutable display and billing settings.
+type PancakeQuote struct {
+	Version      int    `json:"version"`
+	Exchange     bool   `json:"exchange"`
+	Environment  string `json:"environment"`
+	StoreID      string `json:"store_id"`
+	ProductID    string `json:"product_id"`
+	Direction    string `json:"direction"`
+	Input        string `json:"input"`
+	Currency     string `json:"currency"`
+	Price        string `json:"price"`
+	Rate         string `json:"rate"`
+	Source       string `json:"source"`
+	RateDate     string `json:"rate_date,omitempty"`
+	FetchedAt    int64  `json:"fetched_at,omitempty"`
+	Cached       bool   `json:"cached,omitempty"`
+	CNY          string `json:"cny,omitempty"`
+	UnitPrice    string `json:"unit_price"`
+	GroupRatio   string `json:"group_ratio"`
+	Discount     string `json:"discount"`
+	TaxIncluded  bool   `json:"tax_included"`
+	QuotaPerUnit string `json:"quota_per_unit"`
+	Quota        int    `json:"quota"`
+	Credit       string `json:"credit"`
+}
+
 type TopUp struct {
-	Id              int     `json:"id"`
-	UserId          int     `json:"user_id" gorm:"index"`
-	Amount          int64   `json:"amount"`
-	Money           float64 `json:"money"`
-	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
-	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64   `json:"create_time"`
-	CompleteTime    int64   `json:"complete_time"`
-	Status          string  `json:"status"`
+	Id              int           `json:"id"`
+	UserId          int           `json:"user_id" gorm:"index"`
+	Amount          int64         `json:"amount"`
+	Money           float64       `json:"money"`
+	TradeNo         string        `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	PaymentMethod   string        `json:"payment_method" gorm:"type:varchar(50)"`
+	PaymentProvider string        `json:"payment_provider" gorm:"type:varchar(50);default:''"`
+	CreateTime      int64         `json:"create_time"`
+	CompleteTime    int64         `json:"complete_time"`
+	Status          string        `json:"status"`
+	Pancake         *PancakeQuote `json:"pancake,omitempty" gorm:"type:text;serializer:json"`
+	ExpiresAt       int64         `json:"expires_at,omitempty"`
+	PancakeSession  string        `json:"-" gorm:"type:varchar(128)"`
+	PancakePayment  *string       `json:"-" gorm:"type:varchar(128);uniqueIndex"`
+	PancakePaidAt   int64         `json:"-"`
+	PancakeReview   string        `json:"pancake_review,omitempty" gorm:"type:varchar(64)"`
 }
 
 const (
@@ -448,6 +480,10 @@ func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp
 
 // ManualCompleteTopUp 管理员手动完成订单并给用户充值
 func ManualCompleteTopUp(tradeNo string, callerIp string) error {
+	return completeTopUp(tradeNo, callerIp, false)
+}
+
+func completeTopUp(tradeNo string, callerIp string, pancakeOnly bool) error {
 	if tradeNo == "" {
 		return common.NewMessage("Order number not provided")
 	}
@@ -459,7 +495,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 	var userId int
 	var quotaToAdd int
-	var payMoney float64
+	var payAmount string
 	var paymentMethod string
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -469,6 +505,9 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return common.NewMessage("Top-up order does not exist")
 		}
 
+		if pancakeOnly && topUp.PaymentProvider != PaymentProviderWaffoPancake {
+			return ErrPaymentMethodMismatch
+		}
 		// 幂等处理：已成功直接返回
 		if topUp.Status == common.TopUpStatusSuccess {
 			return nil
@@ -482,7 +521,14 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
 		// - 其他订单（如易支付）：Amount 为美元数量，* QuotaPerUnit
 		var quotaErr error
-		if topUp.PaymentProvider == PaymentProviderStripe {
+		if q := topUp.Pancake; q != nil {
+			if topUp.PaymentProvider != PaymentProviderWaffoPancake || topUp.PaymentMethod != PaymentMethodWaffoPancake || q.Environment != "prod" || q.Version != 1 ||
+				topUp.PancakePayment == nil || *topUp.PancakePayment == "" || topUp.PancakeReview != "" ||
+				topUp.PancakePaidAt < topUp.CreateTime || topUp.PancakePaidAt >= topUp.ExpiresAt {
+				return common.NewMessage("Payment verification required")
+			}
+			quotaToAdd = q.Quota
+		} else if topUp.PaymentProvider == PaymentProviderStripe {
 			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
 				decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
 			)
@@ -495,11 +541,14 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return ErrInvalidTopUpQuota
 		}
 
-		// 标记完成
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
-			return err
+		// SQLite does not take a row lock. Only the pending-to-success transition can grant credit.
+		update := tx.Model(&TopUp{}).Where("id = ? AND status = ?", topUp.Id, common.TopUpStatusPending).
+			Updates(map[string]any{"complete_time": common.GetTimestamp(), "status": common.TopUpStatusSuccess})
+		if update.Error != nil {
+			return update.Error
+		}
+		if update.RowsAffected != 1 {
+			return ErrTopUpStatusInvalid
 		}
 
 		// 增加用户额度（立即写库，保持一致性）
@@ -508,7 +557,14 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		}
 
 		userId = topUp.UserId
-		payMoney = topUp.Money
+		switch {
+		case topUp.Pancake != nil:
+			payAmount = topUp.Pancake.Price + " " + topUp.Pancake.Currency
+		case pancakeOnly:
+			payAmount = fmt.Sprintf("%.2f", topUp.Money)
+		default:
+			payAmount = fmt.Sprintf("%f", topUp.Money)
+		}
 		paymentMethod = topUp.PaymentMethod
 		return nil
 	})
@@ -517,9 +573,17 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		return err
 	}
 
+	if quotaToAdd == 0 {
+		return nil
+	}
+	if pancakeOnly {
+		syncCreditUserQuotaCache(userId, quotaToAdd, common.LogText("waffo pancake topup"))
+		RecordLog(userId, LogTypeTopup, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo Pancake", "quota": logger.FormatQuota(quotaToAdd), "amount": payAmount}))
+		return nil
+	}
 	// 事务外记录日志，避免阻塞
 	syncCreditUserQuotaCache(userId, quotaToAdd, common.LogText("manual topup"))
-	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
+	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": payAmount}), callerIp, paymentMethod, "admin")
 	return nil
 }
 func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string) (err error) {
@@ -654,62 +718,6 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	return nil
 }
 
-func RechargeWaffoPancake(tradeNo string) (err error) {
-	if tradeNo == "" {
-		return errors.New("payment order number not provided")
-	}
-
-	var quotaToAdd int
-	topUp := &TopUp{}
-
-	refCol := "`trade_no`"
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		refCol = `"trade_no"`
-	}
-
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error
-		if err != nil {
-			return errors.New("top-up order not found")
-		}
-
-		if topUp.PaymentProvider != PaymentProviderWaffoPancake {
-			return ErrPaymentMethodMismatch
-		}
-
-		if topUp.Status == common.TopUpStatusSuccess {
-			return nil
-		}
-
-		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("invalid top-up order status")
-		}
-
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
-		}
-
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
-			return err
-		}
-
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
-	})
-
-	if err != nil {
-		common.SysError(common.LogText("waffo pancake topup failed: %s", err.Error()))
-		return errors.New("top-up failed")
-	}
-	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo pancake topup"))
-
-	if quotaToAdd > 0 {
-		RecordLog(topUp.UserId, LogTypeTopup, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo Pancake", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}))
-	}
-
-	return nil
+func RechargeWaffoPancake(tradeNo string) error {
+	return completeTopUp(tradeNo, "", true)
 }

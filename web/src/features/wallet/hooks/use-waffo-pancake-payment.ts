@@ -24,6 +24,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { requestWaffoPancakePayment, isApiSuccess } from '../api'
 import { getPaymentErrorTranslation } from '../lib'
+import type { PancakePreview, WaffoPancakePaymentRequest } from '../types'
 
 function getCheckoutUrl(data: unknown): string | null {
   if (!data || typeof data !== 'object') {
@@ -75,13 +76,27 @@ export function useWaffoPancakePayment() {
   const [processing, setProcessing] = useState(false)
 
   const processWaffoPancakePayment = useCallback(
-    async (topupAmount: number) => {
+    async (
+      request: number | WaffoPancakePaymentRequest,
+      onChange?: (preview: PancakePreview) => void
+    ) => {
       setProcessing(true)
 
       try {
-        const response = await requestWaffoPancakePayment({
-          amount: Math.floor(topupAmount),
-        })
+        const response = await requestWaffoPancakePayment(
+          typeof request === 'number'
+            ? { amount: Math.floor(request) }
+            : request
+        )
+        if (
+          onChange &&
+          response.data &&
+          typeof response.data === 'object' &&
+          'quote' in response.data
+        ) {
+          onChange(response.data)
+          return false
+        }
 
         if (isApiSuccess(response)) {
           const checkoutUrl = getCheckoutUrl(response.data)

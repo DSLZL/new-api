@@ -1,6 +1,7 @@
 package model
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +87,59 @@ func getUserQuotaForPaymentGuardTest(t *testing.T, userID int) int {
 	var user User
 	require.NoError(t, DB.Select("quota").Where("id = ?", userID).First(&user).Error)
 	return user.Quota
+}
+
+func TestPancakePaymentGuard(t *testing.T) {
+	truncateTables(t)
+	useUserCacheMiniRedis(t)
+	user := insertUserForPaymentGuardTest(t, 701, 17)
+	require.NoError(t, populateUserCache(*user))
+	q := &PancakeQuote{Version: 1, Environment: "prod", Quota: 36000000, Rate: "7.20", Price: "10.00", Currency: "USD", Credit: "72", QuotaPerUnit: "500000"}
+	order := TopUp{TradeNo: "pancake-verified", UserId: user.Id, Status: common.TopUpStatusPending, PaymentProvider: PaymentProviderWaffoPancake, PaymentMethod: PaymentMethodWaffoPancake, Pancake: q, CreateTime: 10000, ExpiresAt: 11800}
+	require.NoError(t, DB.Create(&order).Error)
+	require.Error(t, ManualCompleteTopUp(order.TradeNo, ""))
+	require.Error(t, RechargeWaffoPancake(order.TradeNo))
+	assert.Equal(t, 17, getUserQuotaForPaymentGuardTest(t, user.Id))
+	require.NoError(t, DB.Model(&order).Updates(map[string]any{"pancake_payment": "PAY_fixture", "pancake_paid_at": 11799}).Error)
+	old := common.QuotaPerUnit
+	common.QuotaPerUnit = 100
+	t.Cleanup(func() { common.QuotaPerUnit = old })
+	var wg sync.WaitGroup
+	var auto, manual error
+	wg.Go(func() { auto = RechargeWaffoPancake(order.TradeNo) })
+	wg.Go(func() { manual = ManualCompleteTopUp(order.TradeNo, "127.0.0.1") })
+	wg.Wait()
+	require.NoError(t, auto)
+	require.NoError(t, manual)
+	require.NoError(t, ManualCompleteTopUp(order.TradeNo, ""))
+	assert.Equal(t, 36000017, getUserQuotaForPaymentGuardTest(t, user.Id))
+	cached, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 36000017, cached.Quota)
+	stored := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, stored)
+	assert.Equal(t, q, stored.Pancake)
+	assert.Equal(t, common.TopUpStatusSuccess, stored.Status)
+	require.Error(t, DB.Create(&TopUp{TradeNo: "pancake-duplicate", UserId: user.Id, PancakePayment: stored.PancakePayment}).Error)
+	for _, tc := range []struct {
+		ref, mode string
+		paid      int64
+		quota     int
+	}{
+		{"test", "test", 11000, 50}, {"late", "prod", 11800, 50}, {"limit", "prod", 11700, common.MaxWalletQuota},
+	} {
+		o := order
+		o.Id = 0
+		o.TradeNo = tc.ref
+		o.PancakePayment = &tc.ref
+		o.PancakePaidAt = tc.paid
+		o.Pancake.Environment = tc.mode
+		o.Pancake.Quota = tc.quota
+		require.NoError(t, DB.Create(&o).Error)
+		require.Error(t, ManualCompleteTopUp(o.TradeNo, ""))
+		assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, o.TradeNo))
+		assert.Equal(t, 36000017, getUserQuotaForPaymentGuardTest(t, user.Id))
+	}
 }
 
 func TestRechargeWaffoPancake_RejectsMismatchedPaymentMethod(t *testing.T) {

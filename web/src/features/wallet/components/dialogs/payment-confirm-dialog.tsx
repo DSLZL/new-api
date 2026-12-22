@@ -35,9 +35,12 @@ import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { DEFAULT_DISCOUNT_RATE } from '../../constants'
 import { formatCurrency, getPaymentIcon } from '../../lib'
 import type { PaymentMethod } from '../../types'
+import { PancakeExchangeDialog } from './pancake-exchange-dialog'
 
 interface PaymentConfirmDialogProps {
   open: boolean
+  exchangeUserId?: number
+  targetInTokens?: boolean
   onOpenChange: (open: boolean) => void
   onConfirm: () => void
   topupAmount: number
@@ -51,6 +54,8 @@ interface PaymentConfirmDialogProps {
 
 export function PaymentConfirmDialog({
   open,
+  exchangeUserId,
+  targetInTokens,
   onOpenChange,
   onConfirm,
   topupAmount,
@@ -62,6 +67,17 @@ export function PaymentConfirmDialog({
   usdExchangeRate = 1,
 }: PaymentConfirmDialogProps) {
   const { t } = useTranslation()
+  if (exchangeUserId !== undefined) {
+    return open ? (
+      <PancakeExchangeDialog
+        key={exchangeUserId}
+        userId={exchangeUserId}
+        targetInTokens={targetInTokens}
+        initialAmount={topupAmount}
+        onOpenChange={onOpenChange}
+      />
+    ) : null
+  }
   const hasDiscount = discountRate > 0 && discountRate < 1 && paymentAmount > 0
   const originalAmount = hasDiscount ? paymentAmount / discountRate : 0
   const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0

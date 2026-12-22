@@ -42,6 +42,10 @@ export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
     variant: 'warning',
     label: 'Pending',
   },
+  failed: { variant: 'danger', label: 'Failed' },
+  test: { variant: 'neutral', label: 'Test payment' },
+  review: { variant: 'warning', label: 'Payment verification required' },
+  paid: { variant: 'warning', label: 'Paid, awaiting credit' },
   expired: {
     variant: 'danger',
     label: 'Expired',
@@ -63,6 +67,7 @@ export const PAYMENT_METHOD_NAMES: Record<string, string> = {
   alipay: 'Alipay',
   wxpay: 'WeChat Pay',
   waffo: 'Waffo',
+  waffo_pancake: 'Waffo Pancake',
 }
 
 /**
