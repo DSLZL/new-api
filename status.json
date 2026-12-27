@@ -1,0 +1,13 @@
+{
+  "attempt": {
+    "result": "verified",
+    "run": 52113382972
+  },
+  "last_checked_at": "2026-12-27T13:49:31Z",
+  "published": null,
+  "schema_version": 1,
+  "target": {
+    "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
+    "tag": "v1.0.0-rc.53"
+  }
+}
