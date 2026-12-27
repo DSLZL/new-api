@@ -58,6 +58,63 @@ function Fixture() {
   )
 }
 
+it('creates a multi-currency product in the current store without saving over the bound product', async () => {
+  const user = userEvent.setup()
+  const existing = { id: 'wallet', name: 'Original', currencies: ['CNY'] }
+  const created = {
+    id: 'new-wallet',
+    name: 'Multi-currency',
+    currencies: ['CNY', 'EUR', 'GBP', 'HKD', 'JPY', 'USD'],
+  }
+  const catalog = (products: (typeof existing)[]) => ({
+    data: {
+      message: 'success',
+      data: {
+        stores: [
+          {
+            id: 'store',
+            name: 'Shop',
+            status: 'active',
+            onetimeProducts: products,
+          },
+        ],
+      },
+    },
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce(catalog([existing]))
+    .mockResolvedValueOnce({
+      data: {
+        message: 'success',
+        data: { store_id: 'store', product_id: 'new-wallet' },
+      },
+    })
+    .mockResolvedValueOnce(catalog([existing, created]))
+  render(<Fixture />)
+  const create = await screen.findByRole('button', {
+    name: 'Create multi-currency product',
+  })
+  await user.type(
+    screen.getByPlaceholderText('https://example.com/wallet'),
+    'https://site.example/wallet'
+  )
+  await user.click(create)
+  expect(await screen.findByText(/CNY, EUR, GBP, HKD, JPY, USD/)).toBeVisible()
+  expect(screen.getByText('wallet')).toBeVisible()
+  expect(post).toHaveBeenCalledWith('/api/option/waffo-pancake/pair', {
+    store_id: 'store',
+    merchant_id: '',
+    private_key: '',
+    return_url: 'https://site.example/wallet',
+  })
+  expect(post.mock.calls.map(([url]) => url)).toEqual([
+    '/api/option/waffo-pancake/catalog',
+    '/api/option/waffo-pancake/pair',
+    '/api/option/waffo-pancake/catalog',
+  ])
+})
+
 it('lists only the bound product currencies, permits manual rates and never reveals a saved credential or offers unverified tax', async () => {
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {

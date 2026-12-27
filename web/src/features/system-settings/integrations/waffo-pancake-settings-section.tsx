@@ -84,7 +84,9 @@ export function WaffoPancakeSettingsSection({
 
   const [phase, setPhase] = React.useState<'idle' | 'verifying'>('idle')
   const [catalog, setCatalog] = React.useState<CatalogStore[]>([])
-  const [creatingPair, setCreatingPair] = React.useState(false)
+  const [creating, setCreating] = React.useState<'pair' | 'product' | null>(
+    null
+  )
   const chosenStoreID = selectedBinding.storeID
   const chosenProductID = selectedBinding.productID
   const storeID = savedBinding.storeID
@@ -194,7 +196,25 @@ export function WaffoPancakeSettingsSection({
       if (serial !== fetchSerialRef.current) return
 
       setCatalog(stores)
+      setPhase('idle')
       if (preselect) {
+        if (
+          preselect.productID &&
+          !stores.some(
+            (store) =>
+              store.id === preselect.storeID &&
+              store.onetimeProducts.some(
+                (product) => product.id === preselect.productID
+              )
+          )
+        ) {
+          toast.error(
+            t(
+              'The new product is not in the catalog yet. Refresh before saving.'
+            )
+          )
+          return
+        }
         onSelectedBindingChange({
           storeID: preselect.storeID ?? '',
           productID: preselect.productID ?? '',
@@ -224,7 +244,7 @@ export function WaffoPancakeSettingsSection({
           }
         }
       }
-      setPhase('idle')
+      return true
     },
     [onSelectedBindingChange, productID, t]
   )
@@ -275,7 +295,7 @@ export function WaffoPancakeSettingsSection({
 
   // The minted product's SuccessURL is pinned to the current Return URL
   // field, so we prompt before creating when that field is empty.
-  const handleCreatePair = async () => {
+  const handleCreatePair = async (targetStoreID?: string) => {
     if (!credsReady) {
       toast.error(
         t('Fill in both Merchant ID and API Private Key before creating.')
@@ -295,12 +315,13 @@ export function WaffoPancakeSettingsSection({
         return
       }
     }
-    setCreatingPair(true)
+    setCreating(targetStoreID ? 'product' : 'pair')
     try {
       const body = await createWaffoPancakePair({
         merchantID,
         privateKey,
         returnURL: trimmedReturn,
+        storeID: targetStoreID,
       })
       if (
         body?.message === 'success' &&
@@ -311,13 +332,17 @@ export function WaffoPancakeSettingsSection({
         // Refetch from GraphQL rather than trusting the response body so the
         // dropdowns reflect authoritative state, then anchor on minted IDs.
         setPhase('verifying')
-        await verifyAndFetchCatalog(merchantID, privateKey, {
+        const selected = await verifyAndFetchCatalog(merchantID, privateKey, {
           storeID: created.store_id,
           productID: created.product_id,
         })
-        toast.success(
-          `${t('Store + product created')}: ${created.store_id} / ${created.product_id}`
-        )
+        if (selected) {
+          toast.success(
+            targetStoreID
+              ? t('Waffo Pancake product created')
+              : `${t('Store + product created')}: ${created.store_id} / ${created.product_id}`
+          )
+        }
         return
       }
       const errData =
@@ -346,7 +371,7 @@ export function WaffoPancakeSettingsSection({
         `${t('Creation failed')}: ${err instanceof Error ? err.message : String(err)}`
       )
     } finally {
-      setCreatingPair(false)
+      setCreating(null)
     }
   }
 
@@ -365,6 +390,10 @@ export function WaffoPancakeSettingsSection({
     ? formMerchantID.length > 0 && formPrivateKey.length > 0
     : hasSavedCreds
   const hasCatalog = catalog.length > 0
+  const canCreateProduct = catalog.some(
+    (store) =>
+      store.id === chosenStoreID && store.status?.toLowerCase() === 'active'
+  )
   const currencies =
     productsForChosenStore.find((p) => p.id === chosenProductID)?.currencies ??
     []
@@ -542,11 +571,11 @@ export function WaffoPancakeSettingsSection({
               <Button
                 type='button'
                 variant='outline'
-                onClick={handleCreatePair}
-                disabled={creatingPair || verifying || !credsReady}
+                onClick={() => void handleCreatePair()}
+                disabled={!!creating || verifying || !credsReady}
                 className='shrink-0'
               >
-                {creatingPair
+                {creating === 'pair'
                   ? t('Creating...')
                   : `+ ${t('Create')} ${DEFAULT_NEW_PAIR_NAME}`}
               </Button>
@@ -572,6 +601,7 @@ export function WaffoPancakeSettingsSection({
                 <div className='grid gap-1.5'>
                   <Label>{t('Store')}</Label>
                   <Combobox
+                    disabled={!!creating}
                     options={storeSelectItems}
                     value={chosenStoreID}
                     onValueChange={(value) => {
@@ -597,12 +627,36 @@ export function WaffoPancakeSettingsSection({
                         productID: value ?? '',
                       }))
                     }
-                    disabled={!chosenStoreID || productSelectItems.length === 0}
+                    disabled={
+                      !!creating ||
+                      !chosenStoreID ||
+                      productSelectItems.length === 0
+                    }
                     className='w-full'
                     placeholder={t('Select a product')}
                   />
                 </div>
               </div>
+              {canCreateProduct && (
+                <div className='flex flex-wrap items-center gap-2'>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    onClick={() => void handleCreatePair(chosenStoreID)}
+                    disabled={!!creating || verifying || !credsReady}
+                  >
+                    {creating === 'product'
+                      ? t('Creating...')
+                      : t('Create multi-currency product')}
+                  </Button>
+                  <p className='text-muted-foreground flex-1 basis-64 text-xs'>
+                    {t(
+                      'Create and publish a new top-up product in this store. Save to switch. Existing products stay unchanged.'
+                    )}
+                  </p>
+                </div>
+              )}
             </>
           ) : null}
 

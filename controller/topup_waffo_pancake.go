@@ -125,9 +125,10 @@ type saveWaffoPancakeRequest struct {
 }
 
 type createWaffoPancakePairRequest struct {
-	MerchantID string `json:"merchant_id"`
-	PrivateKey string `json:"private_key"`
-	ReturnURL  string `json:"return_url"`
+	MerchantID string  `json:"merchant_id"`
+	PrivateKey string  `json:"private_key"`
+	ReturnURL  string  `json:"return_url"`
+	StoreID    *string `json:"store_id"`
 }
 
 // SaveWaffoPancake persists credentials, binding and pricing together.
@@ -177,9 +178,8 @@ func resolveWaffoPancakeAdminCreds(bodyMerchantID, bodyPrivateKey string) (strin
 	return m, k
 }
 
-// CreateWaffoPancakePair mints a Store + OnetimeProduct pair in one round-
-// trip. Surfaces an orphan-store flag when the product half fails so the
-// frontend can preselect / retry without losing context.
+// CreateWaffoPancakePair creates a wallet product, creating the store too
+// only when the caller did not select one. Saving the binding is separate.
 func CreateWaffoPancakePair(c *gin.Context) {
 	var req createWaffoPancakePairRequest
 	if c.Request.ContentLength > 0 {
@@ -194,7 +194,7 @@ func CreateWaffoPancakePair(c *gin.Context) {
 		return
 	}
 	result, err := service.CreateWaffoPancakePrimaryPair(
-		c.Request.Context(), merchantID, privateKey, req.ReturnURL,
+		c.Request.Context(), merchantID, privateKey, req.ReturnURL, req.StoreID,
 	)
 	if err != nil {
 		orphan := result != nil && result.OrphanStore

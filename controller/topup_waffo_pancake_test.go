@@ -433,6 +433,99 @@ func pancakeTestResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
 }
 
+func TestPancakeWalletProductPrices(t *testing.T) {
+	const returnURL = "https://wallet.example/return"
+	const newProduct = "PROD_2222222222222222222222"
+	var createdStores int
+	var published, targetStore string
+	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/actions/store/create-store":
+			createdStores++
+			return pancakeTestResponse(200, `{"data":{"store":{"id":"STO_3333333333333333333333"}}}`), nil
+		case "/v1/actions/onetime-product/create-product":
+			var body struct {
+				StoreID, SuccessURL string
+				Prices              map[string]struct{ Amount, TaxCategory string }
+			}
+			require.NoError(t, common.DecodeJson(req.Body, &body))
+			assert.Equal(t, targetStore, body.StoreID)
+			assert.Equal(t, returnURL, body.SuccessURL)
+			want := map[string]string{
+				"CNY": "1.00", "USD": "1.00", "EUR": "1.00",
+				"GBP": "1.00", "HKD": "8.00", "JPY": "100",
+			}
+			require.Len(t, body.Prices, len(want))
+			for currency, amount := range want {
+				assert.Equal(t, amount, body.Prices[currency].Amount, currency)
+				assert.Equal(t, "saas", body.Prices[currency].TaxCategory, currency)
+			}
+		case "/v1/actions/onetime-product/publish-product":
+			var body struct{ ID string }
+			require.NoError(t, common.DecodeJson(req.Body, &body))
+			published = body.ID
+		default:
+			return nil, fmt.Errorf("unexpected product request: %s", req.URL.Path)
+		}
+		return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"product":{"id":%q}}}`, newProduct)), nil
+	})
+	originalStore := setting.WaffoPancakeStoreID
+	for _, tc := range []struct {
+		name, store, request string
+		creates              int
+	}{
+		{"new store", "STO_3333333333333333333333", fmt.Sprintf(`{"return_url":%q}`, returnURL), 1},
+		{"existing store", originalStore, fmt.Sprintf(`{"store_id":%q,"return_url":%q}`, originalStore, returnURL), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			targetStore, createdStores, published = tc.store, 0, ""
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/option/waffo-pancake/pair", strings.NewReader(tc.request))
+			CreateWaffoPancakePair(c)
+			require.Equal(t, newProduct, published)
+			assert.Equal(t, tc.creates, createdStores)
+			var result struct {
+				Message string
+				Data    struct {
+					StoreID   string `json:"store_id"`
+					ProductID string `json:"product_id"`
+				}
+			}
+			require.NoError(t, common.DecodeJson(w.Body, &result))
+			require.Equal(t, "success", result.Message)
+			assert.Equal(t, tc.store, result.Data.StoreID)
+			assert.Equal(t, newProduct, result.Data.ProductID)
+			assert.Equal(t, originalStore, setting.WaffoPancakeStoreID)
+			assert.Equal(t, pancakeTestProduct, setting.WaffoPancakeProductID)
+		})
+	}
+}
+
+func TestPancakeProductFailureOnlyOrphansANewStore(t *testing.T) {
+	createdStores := 0
+	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/actions/store/create-store" {
+			createdStores++
+			return pancakeTestResponse(200, `{"data":{"store":{"id":"STO_3333333333333333333333"}}}`), nil
+		}
+		require.Equal(t, "/v1/actions/onetime-product/create-product", req.URL.Path)
+		return pancakeTestResponse(400, `{"errors":[{"message":"product rejected"}]}`), nil
+	})
+	blank := " "
+	for _, store := range []*string{&blank, &setting.WaffoPancakeStoreID, nil} {
+		result, err := service.CreateWaffoPancakePrimaryPair(t.Context(), setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey, "", store)
+		require.Error(t, err)
+		require.NotNil(t, result)
+		assert.Empty(t, result.ProductID)
+		assert.Equal(t, store == nil, result.OrphanStore)
+		if store == nil {
+			assert.Equal(t, "STO_3333333333333333333333", result.StoreID)
+		}
+	}
+	assert.Equal(t, 1, createdStores)
+}
+
 func TestWaffoPancakeCheckoutCurrencies(t *testing.T) {
 	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {

@@ -343,9 +343,8 @@ func CreateWaffoPancakeProductForPlan(ctx context.Context, merchantID, privateKe
 	return productID, nil
 }
 
-// CreateWaffoPancakePrimaryProduct mints (and publishes) the wallet-top-up
-// OnetimeProduct under storeID. Per-checkout price overrides via PriceSnapshot
-// are what make the "1.00" seed price irrelevant at runtime.
+// CreateWaffoPancakePrimaryProduct publishes one wallet product with all
+// supported pricing currencies. Checkout overrides the amount via PriceSnapshot.
 func CreateWaffoPancakePrimaryProduct(ctx context.Context, merchantID, privateKey, storeID, returnURL string) (string, error) {
 	storeID = strings.TrimSpace(storeID)
 	if storeID == "" {
@@ -355,15 +354,23 @@ func CreateWaffoPancakePrimaryProduct(ctx context.Context, merchantID, privateKe
 	if err != nil {
 		return "", err
 	}
+	// Waffo enforces per-currency minimums when saving a product.
+	// https://docs.waffo.ai/zh/dashboard/products
+	prices := make(pancake.Prices, len(pancakeCurrencies))
+	for _, currency := range pancakeCurrencies {
+		amount := "1.00"
+		switch currency {
+		case "HKD":
+			amount = "8.00"
+		case "JPY":
+			amount = "100"
+		}
+		prices[currency] = pancake.PriceInfo{Amount: amount, TaxCategory: pancake.TaxCategory("saas")}
+	}
 	prodRes, err := client.OnetimeProducts.Create(ctx, pancake.CreateOnetimeProductParams{
-		StoreID: storeID,
-		Name:    defaultWaffoPancakeProductName,
-		Prices: pancake.Prices{
-			"USD": {
-				Amount:      "1.00", // overridden at checkout via PriceSnapshot
-				TaxCategory: pancake.TaxCategory("saas"),
-			},
-		},
+		StoreID:    storeID,
+		Name:       defaultWaffoPancakeProductName,
+		Prices:     prices,
 		SuccessURL: optionalString(strings.TrimSpace(returnURL)),
 	})
 	if err != nil {
@@ -387,28 +394,32 @@ type WaffoPancakePairResult struct {
 	OrphanStore bool
 }
 
-// CreateWaffoPancakePrimaryPair mints a Store + OnetimeProduct in one
-// round-trip — the canonical "+ Create" entry point. Nothing is persisted
-// to settings; the operator's final Save commits the chosen IDs.
-func CreateWaffoPancakePrimaryPair(ctx context.Context, merchantID, privateKey, returnURL string) (*WaffoPancakePairResult, error) {
-	storeID, err := CreateWaffoPancakePrimaryStore(ctx, merchantID, privateKey)
-	if err != nil {
-		return nil, err
+// CreateWaffoPancakePrimaryPair never changes an existing product or binding.
+// Only a newly created store can be orphaned if the product step fails.
+func CreateWaffoPancakePrimaryPair(ctx context.Context, merchantID, privateKey, returnURL string, existingStoreID *string) (*WaffoPancakePairResult, error) {
+	result := &WaffoPancakePairResult{}
+	if existingStoreID != nil {
+		result.StoreID = strings.TrimSpace(*existingStoreID)
+	} else {
+		storeID, err := CreateWaffoPancakePrimaryStore(ctx, merchantID, privateKey)
+		if err != nil {
+			return nil, err
+		}
+		result.StoreID = storeID
+		result.StoreName = defaultWaffoPancakeStoreName
 	}
-	productID, err := CreateWaffoPancakePrimaryProduct(ctx, merchantID, privateKey, storeID, returnURL)
+
+	productID, err := CreateWaffoPancakePrimaryProduct(ctx, merchantID, privateKey, result.StoreID, returnURL)
 	if err != nil {
-		return &WaffoPancakePairResult{
-			StoreID:     storeID,
-			StoreName:   defaultWaffoPancakeStoreName,
-			OrphanStore: true,
-		}, fmt.Errorf("store created at %s but product creation failed: %w", storeID, err)
+		if existingStoreID == nil {
+			result.OrphanStore = true
+			return result, fmt.Errorf("store created at %s but product creation failed: %w", result.StoreID, err)
+		}
+		return result, err
 	}
-	return &WaffoPancakePairResult{
-		StoreID:     storeID,
-		StoreName:   defaultWaffoPancakeStoreName,
-		ProductID:   productID,
-		ProductName: defaultWaffoPancakeProductName,
-	}, nil
+	result.ProductID = productID
+	result.ProductName = defaultWaffoPancakeProductName
+	return result, nil
 }
 
 // SaveWaffoPancakeConfig persists the operator-controlled fields atomically
