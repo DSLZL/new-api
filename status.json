@@ -1,9 +1,31 @@
 {
   "attempt": {
-    "result": "verified",
-    "run": 52122805955
+    "result": "publishing",
+    "run": 52126912849
   },
-  "last_checked_at": "2026-12-27T14:48:58Z",
+  "last_checked_at": "2026-12-27T15:14:07Z",
+  "pending": {
+    "before": {
+      "latest": null,
+      "v1.0.0-rc.53-DS": null
+    },
+    "build": {
+      "commit_tag": "v1.0.0-rc.53-DS-078ef113b",
+      "digest": "sha256:dcaaf74fbe9f0a5f2c9f393a7f65f625249187ff2342d6e4d6311819d3abf515",
+      "revision": "078ef113b09b50a9b96fd78f1fab7ac3c7dfb67f",
+      "sequence": 1,
+      "tag": "v1.0.0-rc.53-DS",
+      "upstream": {
+        "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
+        "tag": "v1.0.0-rc.53"
+      }
+    },
+    "first": true,
+    "target": {
+      "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
+      "tag": "v1.0.0-rc.53"
+    }
+  },
   "published": null,
   "schema_version": 1,
   "target": {
