@@ -60,7 +60,9 @@ function AdminSystemUpdateAction(props: SystemUpdateActionProps) {
     ? t('Update available')
     : t('Check for updates')
   let description = label
-  if (update.shouldNotify) {
+  if (update.notifyDS) {
+    description = t('DS update available')
+  } else if (update.shouldNotify) {
     description = t('New version available: {{version}}', {
       version: update.release?.tag_name,
     })

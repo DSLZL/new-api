@@ -12,6 +12,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGetStatusBuildIdentitySurvivesVersionOverride(t *testing.T) {
+	version, build, revision := common.Version, common.BuildVersion, common.BuildRevision
+	t.Cleanup(func() {
+		common.Version, common.BuildVersion, common.BuildRevision = version, build, revision
+	})
+	common.Version = "operator-label"
+	common.BuildVersion = "v1.0.0-rc.53-DS"
+	common.BuildRevision = "819d5665dc690a21b186cdb2d6168ffc79c88bc1"
+	response := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(response)
+	context.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	GetStatus(context)
+
+	var payload struct {
+		Data map[string]any `json:"data"`
+	}
+	require.Equal(t, http.StatusOK, response.Code)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+	assert.Equal(t, "operator-label", payload.Data["version"])
+	assert.Equal(t, common.BuildVersion, payload.Data["build_version"])
+	assert.Equal(t, common.BuildRevision, payload.Data["build_revision"])
+}
+
 func TestGetStatusReturnsEffectiveOIDCDisplayName(t *testing.T) {
 	settings := system_setting.GetOIDCSettings()
 	originalDisplayName := settings.DisplayName

@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatTimestampToDate } from '@/lib/format'
 
+import { DSUpdateDetails } from './ds-update-details'
 import { getSystemReleaseUrl, parseSystemVersion } from './releases'
 import {
   getUpdateErrorMessage,
@@ -123,6 +124,12 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
         </>
       }
     >
+      {update.ds && (
+        <>
+          <DSUpdateDetails ds={update.ds} />
+          <h3 className='font-semibold'>{t('Official releases')}</h3>
+        </>
+      )}
       <dl className='grid min-w-0 gap-3 text-sm sm:grid-cols-2'>
         <div className='min-w-0'>
           <dt className='text-muted-foreground'>{t('Current version')}</dt>

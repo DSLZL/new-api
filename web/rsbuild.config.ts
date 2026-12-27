@@ -53,6 +53,14 @@ export default defineConfig(({ envMode }) => {
       },
     },
     source: {
+      define: {
+        'import.meta.env.VITE_DS_REVISION': JSON.stringify(
+          process.env.VITE_DS_REVISION || ''
+        ),
+        'import.meta.env.VITE_REACT_APP_VERSION': JSON.stringify(
+          process.env.VITE_REACT_APP_VERSION || ''
+        ),
+      },
       entry: {
         index: './src/main.tsx',
       },

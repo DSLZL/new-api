@@ -105,6 +105,164 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('DS releases', () => {
+  const revision = 'a'.repeat(40)
+  const upstream = { tag: release.tag_name, sha: 'f'.repeat(40) }
+  const running = {
+    version: `${upstream.tag}-DS`,
+    build_version: `${upstream.tag}-DS`,
+    build_revision: revision,
+  }
+
+  function respondWithDS(
+    options: {
+      age?: number
+      offline?: boolean
+      revision?: string
+      sequence?: number
+      officialOffline?: boolean
+    } = {}
+  ) {
+    const installed = {
+      revision,
+      tag: running.version,
+      upstream,
+      sequence: 2,
+      digest: `sha256:${'1'.repeat(64)}`,
+      published_at: new Date().toISOString(),
+    }
+    const published = {
+      ...installed,
+      revision: options.revision ?? 'b'.repeat(40),
+      sequence: options.sequence ?? 3,
+    }
+    client.setQueryData(STATUS_QUERY_KEY, running)
+    vi.mocked(api.get).mockResolvedValue({
+      data: { success: true, data: running },
+    })
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('api.github.com')) {
+        if (options.officialOffline) throw new Error('offline')
+        return Response.json([release])
+      }
+      if (options.offline) throw new Error('offline')
+      if (url.endsWith('status.json')) {
+        return Response.json({
+          schema_version: 1,
+          last_checked_at: new Date(
+            Date.now() - (options.age ?? 0)
+          ).toISOString(),
+          target: upstream,
+          attempt: { result: 'blocked', pr: 12 },
+          published,
+        })
+      }
+      return Response.json(installed)
+    })
+  }
+
+  test('isolates official ordering, DS ignores and later builds with the same tag', async () => {
+    respondWithDS()
+    const { result } = renderHook(() => useSystemUpdate(), { wrapper: Wrapper })
+    await waitFor(() => expect(result.current.notifyDS).toBe(true))
+    expect(result.current.comparison).toBe(0)
+    expect(result.current.hasUpdate).toBe(false)
+    act(() => result.current.ds?.setIgnored(true))
+    expect(result.current.shouldNotify).toBe(false)
+    respondWithDS({ revision: 'c'.repeat(40), sequence: 4 })
+    await act(async () => result.current.checkNow())
+    await waitFor(() => expect(result.current.notifyDS).toBe(true))
+    expect(
+      fetchMock.mock.calls.find(([url]) =>
+        String(url).endsWith('status.json')
+      )?.[1]
+    ).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer' })
+  })
+
+  test.each([
+    [{ revision }, 'current'],
+    [{ sequence: 1 }, 'unknown'],
+    [{ revision: 'not-a-commit' }, 'unknown'],
+    [{ age: 3 * SYSTEM_UPDATE_INTERVAL }, 'unknown'],
+    [{ offline: true }, 'unknown'],
+  ] as const)(
+    'does not report unverifiable updates for %j',
+    async (options, state) => {
+      respondWithDS(options)
+      const { result } = renderHook(() => useSystemUpdate(), {
+        wrapper: Wrapper,
+      })
+      await waitFor(() => expect(result.current.checking).toBe(false))
+      expect(result.current.ds?.availability).toBe(state)
+      expect(result.current.shouldNotify).toBe(false)
+      expect(result.current.release?.tag_name).toBe(upstream.tag)
+    }
+  )
+
+  test('checks DS only when visible and online, and cancels reminders on logout', async () => {
+    focusManager.setFocused(false)
+    onlineManager.setOnline(false)
+    respondWithDS()
+    const { result } = renderHook(() => useSystemUpdate(), { wrapper: Wrapper })
+    expect(fetchMock).not.toHaveBeenCalled()
+    act(() => focusManager.setFocused(true))
+    expect(fetchMock).not.toHaveBeenCalled()
+    act(() => onlineManager.setOnline(true))
+    await waitFor(() => expect(result.current.notifyDS).toBe(true))
+    act(() => useAuthStore.getState().auth.reset())
+    expect(result.current.ds).toBeUndefined()
+    expect(result.current.shouldNotify).toBe(false)
+  })
+
+  test('compares the runtime override independently from the DS build', async () => {
+    respondWithDS()
+    const override = { ...running, version: 'operator-label' }
+    client.setQueryData(STATUS_QUERY_KEY, override)
+    vi.mocked(api.get).mockResolvedValue({
+      data: { success: true, data: override },
+    })
+    const { result } = renderHook(() => useSystemUpdate(), { wrapper: Wrapper })
+    await waitFor(() => expect(result.current.notifyDS).toBe(true))
+    expect(result.current.currentVersion).toBe('operator-label')
+    expect(result.current.comparison).toBeNull()
+    expect(result.current.ds?.buildVersion).toBe(running.build_version)
+  })
+
+  test('limits the build and repair details to super administrators', async () => {
+    respondWithDS({ officialOffline: true })
+    const user = userEvent.setup()
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'admin', role: ROLE.SUPER_ADMIN })
+    render(<SystemUpdateAction />, { wrapper: Wrapper })
+    await user.click(
+      await screen.findByRole('button', { name: 'DS update available' })
+    )
+    expect(await screen.findByText('aaaaaaaaa')).toHaveAttribute(
+      'title',
+      revision
+    )
+    expect(
+      screen.getByRole('link', { name: 'View repair PR' })
+    ).toHaveAttribute('href', 'https://github.com/DSLZL/new-api/pull/12')
+    act(() =>
+      useAuthStore
+        .getState()
+        .auth.setUser({ id: 2, username: 'admin', role: ROLE.ADMIN })
+    )
+    expect(screen.queryByText('aaaaaaaaa')).not.toBeInTheDocument()
+    expect(screen.queryByText('View repair PR')).not.toBeInTheDocument()
+    expect(screen.getByText('DS builds')).toBeInTheDocument()
+    act(() =>
+      useAuthStore
+        .getState()
+        .auth.setUser({ id: 3, username: 'regular', role: ROLE.USER })
+    )
+    expect(screen.queryByText('DS builds')).not.toBeInTheDocument()
+  })
+})
+
 describe('administrator update entry', () => {
   test.each([null, ROLE.USER])(
     'hides the entry and makes no release request for role %s',

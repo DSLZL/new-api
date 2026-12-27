@@ -139,6 +139,8 @@ export interface SystemStatus {
   }
   // Allow direct access to common properties
   version?: string
+  build_version?: string
+  build_revision?: string
   system_name?: string
   logo?: string
   github_oauth?: boolean

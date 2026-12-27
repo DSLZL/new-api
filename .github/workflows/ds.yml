@@ -1,0 +1,269 @@
+name: DS releases
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ds-releases-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  GIT_AUTHOR_NAME: DSLZL DS
+  GIT_AUTHOR_EMAIL: 6150759+dslzl-sub2api-upstream-sync[bot]@users.noreply.github.com
+  GIT_COMMITTER_NAME: DSLZL DS
+  GIT_COMMITTER_EMAIL: 6150759+dslzl-sub2api-upstream-sync[bot]@users.noreply.github.com
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  prepare:
+    permissions:
+      contents: read
+      pull-requests: read
+    if: >-
+      github.repository == 'DSLZL/new-api' && github.ref == 'refs/heads/main' &&
+      (vars.DS_MODE == 'live' || (vars.DS_MODE == 'stage' && github.event_name != 'schedule'))
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      sha: ${{ steps.plan.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with: {fetch-depth: 0, persist-credentials: false}
+      - run: python3 -m unittest discover -s .github/ds
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP_SHA: ${{ vars.DS_BOOTSTRAP_SHA }}
+        run: python3 .github/ds/sync.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: plan
+          path: |
+            plan.json
+            candidate.bundle
+          if-no-files-found: error
+
+  verify:
+    needs: prepare
+    if: contains(fromJSON('["merge","publish","recheck"]'), needs.prepare.outputs.mode)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        side: ${{ fromJSON(needs.prepare.outputs.mode == 'merge' && '["baseline","candidate"]' || '["candidate"]') }}
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: ds_test
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_ROOT_HOST: "%"
+        ports: ["3306:3306"]
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=20
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ds_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd="pg_isready" --health-interval=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: plan, path: "${{ runner.temp }}/ds"}
+      - name: Check out the exact object in a credential-free job
+        env:
+          SIDE: ${{ matrix.side }}
+          CANDIDATE: ${{ needs.prepare.outputs.sha }}
+        run: |
+          cp .github/ds/verify.sh "$RUNNER_TEMP/verify.sh"
+          if [[ "$SIDE" == candidate && -f "$RUNNER_TEMP/ds/candidate.bundle" ]]; then
+            git fetch "$RUNNER_TEMP/ds/candidate.bundle" refs/ds/candidate
+            git checkout --detach "$CANDIDATE"
+          fi
+          echo "DS_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with: {go-version-file: go.mod, cache: false}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with: {bun-version: '1.4.4'}
+      - name: Build and test all packages
+        env:
+          DS_TAG: ${{ needs.prepare.outputs.tag }}
+          TEST_MYSQL_DSN: root@tcp(127.0.0.1:3306)/ds_test?parseTime=true
+          TEST_POSTGRES_DSN: postgres://postgres@127.0.0.1:5432/ds_test?sslmode=disable
+        run: bash "$RUNNER_TEMP/verify.sh"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.side }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 2
+
+  evaluate:
+    needs: [prepare, verify]
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.verify.result != 'skipped'
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: plan}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: '{baseline,candidate}'
+          path: reports
+      - id: check
+        env:
+          REVIEWED_TREE: ${{ vars.DS_MIGRATION_REVIEWED_TREE }}
+          VERIFICATION_JOB: ${{ needs.verify.result }}
+        run: python3 .github/ds/evaluate.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: findings, path: findings.json}
+      - if: vars.DS_MODE == 'stage' && steps.check.outputs.result != 'verified'
+        run: |
+          cat findings.json
+          exit 1
+
+  coordinate:
+    needs: [prepare, verify, evaluate]
+    if: >-
+      always() && !cancelled() && needs.prepare.result == 'success' && vars.DS_MODE == 'live' &&
+      needs.prepare.outputs.mode != 'recover' &&
+      (needs.prepare.outputs.mode != 'publish' || needs.evaluate.outputs.result != 'verified')
+    environment: upstream-sync
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: plan}
+      - if: needs.evaluate.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: findings, path: "${{ runner.temp }}/findings"}
+      - id: app
+        if: needs.prepare.outputs.mode == 'merge' || needs.prepare.outputs.mode == 'repair' || needs.evaluate.outputs.result == 'repair'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.UPSTREAM_SYNC_APP_ID }}
+          private-key: ${{ secrets.UPSTREAM_SYNC_APP_PRIVATE_KEY }}
+          owner: DSLZL
+          repositories: new-api
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Record the decision or advance the verified commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          DECISION: ${{ needs.prepare.outputs.mode == 'repair' && 'repair' || needs.evaluate.outputs.result || 'retry' }}
+        run: python3 .github/ds/control.py
+
+  build:
+    needs: [prepare, verify, evaluate]
+    if: >-
+      needs.prepare.outputs.mode == 'publish' && needs.evaluate.outputs.result == 'verified' &&
+      !(vars.DS_MODE == 'live' && needs.prepare.outputs.sha == vars.DS_BOOTSTRAP_SHA)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with: {persist-credentials: false}
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c
+      - name: Build and smoke-test the native OCI archive
+        env:
+          ARCH: ${{ matrix.arch }}
+          DS_TAG: ${{ needs.prepare.outputs.tag }}
+          DS_SHA: ${{ needs.prepare.outputs.sha }}
+        run: bash .github/ds/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: oci-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, verify, evaluate, build]
+    if: >-
+      always() && !cancelled() && needs.prepare.result == 'success' && vars.DS_MODE == 'live' &&
+      (needs.prepare.outputs.mode == 'recover' ||
+      (needs.prepare.outputs.mode == 'publish' && needs.evaluate.outputs.result == 'verified' &&
+      needs.verify.result == 'success'))
+    environment: upstream-sync
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: plan}
+      - if: needs.prepare.outputs.mode == 'publish' && needs.build.result != 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: oci-amd64
+          path: ${{ runner.temp }}/images
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.prepare.outputs.sha == vars.DS_BOOTSTRAP_SHA && vars.DS_STAGED_RUN || github.run_id }}
+      - if: needs.prepare.outputs.mode == 'publish' && needs.build.result != 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: oci-arm64
+          path: ${{ runner.temp }}/images
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.prepare.outputs.sha == vars.DS_BOOTSTRAP_SHA && vars.DS_STAGED_RUN || github.run_id }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y skopeo
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+      - uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Verify package identity and publish by digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DS_PACKAGE_ID: ${{ vars.DS_PACKAGE_ID }}
+          DS_BOOTSTRAP_SHA: ${{ vars.DS_BOOTSTRAP_SHA }}
+          DS_STAGED_RUN: ${{ vars.DS_STAGED_RUN }}
+          DS_BUILD: ${{ needs.build.result }}
+        run: python3 .github/ds/publish.py
+
+  retention:
+    needs: publish
+    if: always() && needs.publish.result == 'success' && vars.DS_MODE == 'live'
+    runs-on: ubuntu-latest
+    environment: upstream-sync
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with: {persist-credentials: false, fetch-depth: 0}
+      - run: sudo apt-get update -qq && sudo apt-get install -y skopeo
+      - name: Preview and optionally remove only unreferenced DS versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DS_PACKAGE_ID: ${{ vars.DS_PACKAGE_ID }}
+          DS_CLEANUP: ${{ vars.DS_CLEANUP }}
+        run: python3 .github/ds/retention.py

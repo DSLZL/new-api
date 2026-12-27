@@ -18,7 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
+import { officialBase } from '../ds-status'
 import { compareSystemVersions, selectLatestRelease } from '../releases'
+
+test('only removes one valid local DS suffix', () => {
+  expect(officialBase('v1.0.0-rc.53-DS')).toBe('v1.0.0-rc.53')
+  for (const invalid of ['v1.0.0-DS-DS', 'dev-DS', 'v1.0.0-DS-a1b2c3d4e']) {
+    expect(officialBase(invalid)).toBe(invalid)
+  }
+  expect(compareSystemVersions('v1.0.0', 'v1.0.0-DS')).toBeNull()
+})
 
 describe('system release ordering', () => {
   test.each([

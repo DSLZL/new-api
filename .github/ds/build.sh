@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$(git rev-parse HEAD)" == "$DS_SHA" ]]
+[[ "$(go env GOHOSTARCH)" == "$ARCH" ]]
+printf '%s\n' "$DS_TAG" > VERSION
+archive="$RUNNER_TEMP/$ARCH.tar"
+for delay in 5 10 20 0; do
+  if docker buildx build --platform "linux/$ARCH" --provenance=mode=max --sbom=true \
+    --build-arg "DS_REVISION=$DS_SHA" --label "org.opencontainers.image.revision=$DS_SHA" \
+    --label "org.opencontainers.image.source=https://github.com/DSLZL/new-api" \
+    --label "org.opencontainers.image.version=$DS_TAG" \
+    --output "type=oci,dest=$archive" .; then
+    break
+  fi
+  [[ "$delay" != 0 ]] || exit 1
+  sleep "$delay"
+done
+sudo apt-get update -qq
+sudo apt-get install -y skopeo
+python3 .github/ds/oci.py "$archive" "$ARCH" "$DS_SHA" "$DS_TAG" "$RUNNER_TEMP/layout"
+skopeo copy "oci:$RUNNER_TEMP/layout:native" docker-daemon:ds-native:test
+container=$(docker run --detach -p 127.0.0.1:31337:3000 ds-native:test)
+trap 'docker rm -f "$container" > /dev/null' EXIT
+curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:31337/api/status |
+  jq -e --arg rev "$DS_SHA" --arg tag "$DS_TAG" \
+    '.success and .data.version == $tag and .data.build_version == $tag and .data.build_revision == $rev'

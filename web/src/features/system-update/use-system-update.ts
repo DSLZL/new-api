@@ -38,6 +38,7 @@ import {
   UpdateCheckError,
   type UpdateCheckErrorCode,
 } from './api'
+import { dsAvailability, fetchDSStatus, officialBase } from './ds-status'
 import { compareSystemVersions } from './releases'
 import {
   subscribeSystemUpdatePreferences,
@@ -145,6 +146,7 @@ export function useSystemUpdate() {
   useEffect(() => {
     if (!isAdmin) {
       void queryClient.cancelQueries({ queryKey: SYSTEM_UPDATE_QUERY_KEY })
+      void queryClient.cancelQueries({ queryKey: ['ds-update'] })
     }
   }, [isAdmin, queryClient])
 
@@ -154,7 +156,45 @@ export function useSystemUpdate() {
       ? undefined
       : version || undefined
   const release = query.data?.release ?? null
-  const comparison = compareSystemVersions(currentVersion, release?.tag_name)
+  const comparison = compareSystemVersions(
+    officialBase(currentVersion),
+    release?.tag_name
+  )
+  const buildVersion = status?.build_version || currentVersion
+  const revision = status?.build_revision || undefined
+  const bundledRevision = import.meta.env.VITE_DS_REVISION
+  const bundledVersion = import.meta.env.VITE_REACT_APP_VERSION
+  const isDS = Boolean(buildVersion?.endsWith('-DS'))
+  const ds = useQuery({
+    queryKey: ['ds-update', revision, buildVersion],
+    enabled: isAdmin && visible && online && isDS,
+    queryFn: ({ signal }) => fetchDSStatus(revision, buildVersion, signal),
+    staleTime: SYSTEM_UPDATE_INTERVAL,
+    refetchInterval: SYSTEM_UPDATE_INTERVAL,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+    retry: false,
+    meta: { errorToast: false },
+  })
+  const availability =
+    ds.isError ||
+    !revision ||
+    (bundledRevision &&
+      (bundledRevision !== revision || bundledVersion !== buildVersion))
+      ? 'unknown'
+      : dsAvailability(ds.data)
+  const dsKey = ds.data?.published && `ds/${ds.data.published.revision}`
+  const dsIgnored = useSyncExternalStore(subscribeSystemUpdatePreferences, () =>
+    Boolean(
+      user &&
+      dsKey &&
+      useSystemUpdatePreferencesStore
+        .getState()
+        .ignoredVersionsByUserId[user.id]?.includes(dsKey)
+    )
+  )
+  const notifyDS = isDS && availability === 'available' && !dsIgnored
   const hasUpdate = comparison === -1
   const isIgnored = useSyncExternalStore(subscribeSystemUpdatePreferences, () =>
     Boolean(
@@ -175,6 +215,7 @@ export function useSystemUpdate() {
 
   const checkNow = async () => {
     if (!isAdmin || !online) return
+    if (isDS) void ds.refetch({ cancelRefetch: false })
     const result = await query.refetch({ cancelRefetch: false })
     if (result.data?.error) {
       handleServerError(new Error(getUpdateErrorMessage(result.data.error, t)))
@@ -187,9 +228,27 @@ export function useSystemUpdate() {
     comparison,
     hasUpdate,
     isIgnored,
-    shouldNotify: isAdmin && hasUpdate && !isIgnored,
+    ds:
+      isDS && isAdmin
+        ? ({
+            availability,
+            buildVersion,
+            revision,
+            status: ds.data,
+            root: user?.role === ROLE.SUPER_ADMIN,
+            ignored: dsIgnored,
+            setIgnored: (ignored: boolean) => {
+              if (!user || !dsKey) return
+              useSystemUpdatePreferencesStore
+                .getState()
+                .setVersionIgnored(user.id, dsKey, ignored)
+            },
+          } as const)
+        : undefined,
+    notifyDS,
+    shouldNotify: isAdmin && ((hasUpdate && !isIgnored) || notifyDS),
     setIgnored,
-    checking: query.isFetching,
+    checking: query.isFetching || ds.isFetching,
     online,
     snapshot: query.data,
     checkNow,
