@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -298,7 +299,30 @@ func CreateWaffoPancakePrimaryStore(ctx context.Context, merchantID, privateKey 
 	return storeRes.Store.ID, nil
 }
 
-// CreateWaffoPancakeProductForPlan mints (and publishes) a Pancake
+var pancakeProductID = regexp.MustCompile(`^PROD_[0-9A-Za-z]{22}$`)
+
+// Create writes to the API key's environment. Publish would promote a test
+// version to production, even when the operator only intended to test.
+func createWaffoPancakeOnetimeProduct(ctx context.Context, merchantID, privateKey string, params pancake.CreateOnetimeProductParams) (string, error) {
+	client, err := newWaffoPancakeClientFromCreds(merchantID, privateKey)
+	if err != nil {
+		return "", err
+	}
+	res, err := client.OnetimeProducts.Create(ctx, params)
+	if err != nil {
+		return "", fmt.Errorf("create Waffo Pancake product: %w", err)
+	}
+	product := res.Product
+	if !pancakeProductID.MatchString(product.ID) || product.StoreID != params.StoreID {
+		return "", fmt.Errorf("Waffo Pancake returned an invalid product or store ID")
+	}
+	if product.Status != pancake.ProductVersionStatusActive {
+		return "", fmt.Errorf("Waffo Pancake product %s is not active in the current environment", product.ID)
+	}
+	return product.ID, nil
+}
+
+// CreateWaffoPancakeProductForPlan mints a Pancake
 // OnetimeProduct priced at `amount` USD, used as a subscription plan's
 // SubscriptionPlan.WaffoPancakeProductId.
 //
@@ -318,11 +342,7 @@ func CreateWaffoPancakeProductForPlan(ctx context.Context, merchantID, privateKe
 	if amount == "" {
 		return "", fmt.Errorf("plan price is required")
 	}
-	client, err := newWaffoPancakeClientFromCreds(merchantID, privateKey)
-	if err != nil {
-		return "", err
-	}
-	prodRes, err := client.OnetimeProducts.Create(ctx, pancake.CreateOnetimeProductParams{
+	return createWaffoPancakeOnetimeProduct(ctx, merchantID, privateKey, pancake.CreateOnetimeProductParams{
 		StoreID: storeID,
 		Name:    name,
 		Prices: pancake.Prices{
@@ -333,26 +353,14 @@ func CreateWaffoPancakeProductForPlan(ctx context.Context, merchantID, privateKe
 		},
 		SuccessURL: optionalString(strings.TrimSpace(returnURL)),
 	})
-	if err != nil {
-		return "", fmt.Errorf("create Waffo Pancake plan product: %w", err)
-	}
-	productID := prodRes.Product.ID
-	if _, err := client.OnetimeProducts.Publish(ctx, pancake.PublishOnetimeProductParams{ID: productID}); err != nil {
-		return "", fmt.Errorf("publish Waffo Pancake plan product: %w", err)
-	}
-	return productID, nil
 }
 
-// CreateWaffoPancakePrimaryProduct publishes one wallet product with all
+// CreateWaffoPancakePrimaryProduct creates one wallet product with all
 // supported pricing currencies. Checkout overrides the amount via PriceSnapshot.
 func CreateWaffoPancakePrimaryProduct(ctx context.Context, merchantID, privateKey, storeID, returnURL string) (string, error) {
 	storeID = strings.TrimSpace(storeID)
 	if storeID == "" {
 		return "", fmt.Errorf("store id is required to create a product")
-	}
-	client, err := newWaffoPancakeClientFromCreds(merchantID, privateKey)
-	if err != nil {
-		return "", err
 	}
 	// Waffo enforces per-currency minimums when saving a product.
 	// https://docs.waffo.ai/zh/dashboard/products
@@ -367,20 +375,12 @@ func CreateWaffoPancakePrimaryProduct(ctx context.Context, merchantID, privateKe
 		}
 		prices[currency] = pancake.PriceInfo{Amount: amount, TaxCategory: pancake.TaxCategory("saas")}
 	}
-	prodRes, err := client.OnetimeProducts.Create(ctx, pancake.CreateOnetimeProductParams{
+	return createWaffoPancakeOnetimeProduct(ctx, merchantID, privateKey, pancake.CreateOnetimeProductParams{
 		StoreID:    storeID,
 		Name:       defaultWaffoPancakeProductName,
 		Prices:     prices,
 		SuccessURL: optionalString(strings.TrimSpace(returnURL)),
 	})
-	if err != nil {
-		return "", fmt.Errorf("create Waffo Pancake product: %w", err)
-	}
-	productID := prodRes.Product.ID
-	if _, err := client.OnetimeProducts.Publish(ctx, pancake.PublishOnetimeProductParams{ID: productID}); err != nil {
-		return "", fmt.Errorf("publish Waffo Pancake product: %w", err)
-	}
-	return productID, nil
 }
 
 // WaffoPancakePairResult is the response of CreateWaffoPancakePrimaryPair.

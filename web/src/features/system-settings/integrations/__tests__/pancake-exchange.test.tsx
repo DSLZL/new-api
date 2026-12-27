@@ -95,6 +95,7 @@ it('creates a multi-currency product in the current store without saving over th
   const create = await screen.findByRole('button', {
     name: 'Create multi-currency product',
   })
+  expect(screen.getByText(/environment of your API key/)).toBeVisible()
   await user.type(
     screen.getByPlaceholderText('https://example.com/wallet'),
     'https://site.example/wallet'

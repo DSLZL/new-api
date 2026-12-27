@@ -652,7 +652,7 @@ export function WaffoPancakeSettingsSection({
                   </Button>
                   <p className='text-muted-foreground flex-1 basis-64 text-xs'>
                     {t(
-                      'Create and publish a new top-up product in this store. Save to switch. Existing products stay unchanged.'
+                      'Creates a top-up product in the environment of your API key. Save to switch. Existing products stay unchanged.'
                     )}
                   </p>
                 </div>

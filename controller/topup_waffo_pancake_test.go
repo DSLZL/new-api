@@ -436,14 +436,16 @@ func pancakeTestResponse(status int, body string) *http.Response {
 func TestPancakeWalletProductPrices(t *testing.T) {
 	const returnURL = "https://wallet.example/return"
 	const newProduct = "PROD_2222222222222222222222"
-	var createdStores int
-	var published, targetStore string
+	var createdStores, createdProducts, publishes int
+	var targetStore string
 	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		assert.Empty(t, req.Header.Get("X-Environment"))
 		switch req.URL.Path {
 		case "/v1/actions/store/create-store":
 			createdStores++
 			return pancakeTestResponse(200, `{"data":{"store":{"id":"STO_3333333333333333333333"}}}`), nil
 		case "/v1/actions/onetime-product/create-product":
+			createdProducts++
 			var body struct {
 				StoreID, SuccessURL string
 				Prices              map[string]struct{ Amount, TaxCategory string }
@@ -461,13 +463,12 @@ func TestPancakeWalletProductPrices(t *testing.T) {
 				assert.Equal(t, "saas", body.Prices[currency].TaxCategory, currency)
 			}
 		case "/v1/actions/onetime-product/publish-product":
-			var body struct{ ID string }
-			require.NoError(t, common.DecodeJson(req.Body, &body))
-			published = body.ID
+			publishes++
+			return pancakeTestResponse(400, `{"errors":[{"message":"No test version found. Create or update the product in test environment first"}]}`), nil
 		default:
 			return nil, fmt.Errorf("unexpected product request: %s", req.URL.Path)
 		}
-		return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"product":{"id":%q}}}`, newProduct)), nil
+		return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"product":{"id":%q,"storeId":%q,"status":"active"}}}`, newProduct, targetStore)), nil
 	})
 	originalStore := setting.WaffoPancakeStoreID
 	for _, tc := range []struct {
@@ -478,12 +479,13 @@ func TestPancakeWalletProductPrices(t *testing.T) {
 		{"existing store", originalStore, fmt.Sprintf(`{"store_id":%q,"return_url":%q}`, originalStore, returnURL), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			targetStore, createdStores, published = tc.store, 0, ""
+			targetStore, createdStores, createdProducts, publishes = tc.store, 0, 0, 0
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequest(http.MethodPost, "/api/option/waffo-pancake/pair", strings.NewReader(tc.request))
 			CreateWaffoPancakePair(c)
-			require.Equal(t, newProduct, published)
+			assert.Zero(t, publishes, "creating in production must not promote a test version")
+			assert.Equal(t, 1, createdProducts)
 			assert.Equal(t, tc.creates, createdStores)
 			var result struct {
 				Message string
@@ -498,6 +500,37 @@ func TestPancakeWalletProductPrices(t *testing.T) {
 			assert.Equal(t, newProduct, result.Data.ProductID)
 			assert.Equal(t, originalStore, setting.WaffoPancakeStoreID)
 			assert.Equal(t, pancakeTestProduct, setting.WaffoPancakeProductID)
+		})
+	}
+}
+
+func TestPancakePlanProductStaysInKeyEnvironment(t *testing.T) {
+	var requests []string
+	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		requests = append(requests, req.URL.Path)
+		assert.Empty(t, req.Header.Get("X-Environment"))
+		return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"product":{"id":%q,"storeId":%q,"status":"active"}}}`, pancakeTestProduct, setting.WaffoPancakeStoreID)), nil
+	})
+	id, err := service.CreateWaffoPancakeProductForPlan(t.Context(), setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey, setting.WaffoPancakeStoreID, "Plan", "10.00", "")
+	require.NoError(t, err)
+	assert.Equal(t, pancakeTestProduct, id)
+	assert.Equal(t, []string{"/v1/actions/onetime-product/create-product"}, requests, "a test version must not be promoted to production")
+}
+
+func TestPancakeRejectsUnusableCreatedProduct(t *testing.T) {
+	for _, tc := range []struct{ name, id, store, status string }{
+		{"inactive", pancakeTestProduct, "STO_1234567890123456789012", "inactive"},
+		{"invalid ID", "PROD_", "STO_1234567890123456789012", "active"},
+		{"another store", pancakeTestProduct, "STO_3333333333333333333333", "active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, "/v1/actions/onetime-product/create-product", req.URL.Path)
+				return pancakeTestResponse(200, fmt.Sprintf(`{"data":{"product":{"id":%q,"storeId":%q,"status":%q}}}`, tc.id, tc.store, tc.status)), nil
+			})
+			id, err := service.CreateWaffoPancakePrimaryProduct(t.Context(), setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey, setting.WaffoPancakeStoreID, "")
+			require.Error(t, err)
+			assert.Empty(t, id)
 		})
 	}
 }
