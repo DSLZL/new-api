@@ -21,6 +21,19 @@
 
 在受保护环境中写入 `DS_PACKAGE_ID` 和首发 `DS_STAGED_RUN`。仅在已验收新包和 App 权限后将仓库 `DS_MODE` 设为 `live`。首次手动运行沿用同一提交的暂存产物。检查原生清单和索引签名、匿名拉取、首发 Git 标签与 Release、`ds-status/status.json`。首次之后每小时第 17 分钟检查官方 Latest，另须确认一次真实定时事件。
 
+### 恢复旧版固定引用
+
+切换前从使用方记录完整索引摘要。旧标签可从备份的 `versions.json` 查回当时的摘要。恢复时使用独立注册表，逐项还原并回读清单、内容对象、签名标签和证明，保留原始字节。在运维机将 `RECOVERY_IMAGE` 设为已恢复的镜像路径，将 `OLD_INDEX` 设为含 `sha256:` 的旧索引摘要。先核对摘要和两个平台，再按实际需要改动使用方的镜像地址。
+
+```sh
+set -eu
+ref="${RECOVERY_IMAGE:?}@${OLD_INDEX:?}"
+test "$(crane digest "$ref")" = "$OLD_INDEX"
+crane manifest "$ref" | jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ["amd64","arm64"]'
+```
+
+使用方必须能访问恢复地址并验证原签名。若恢复注册表只在运维机回环地址监听，先复制到用户可达的独立仓库，迁移对应的签名和证明并再次核验。将 Compose 的 `image` 固定到该路径和原索引摘要，按下文执行数据兼容性检查和手动回退。不要让恢复流程改写新包的 `latest`。
+
 ## 维护与恢复
 
 - 冲突、测试保护或特权改动会产生一份修复 PR。保留双方提交，在修复分支解决冲突，审核变更并移除临时 `.github/ds-repair.json`（如有）。使用保留历史的合并，单独关闭 PR 不会解除阻塞。通过后重新获取最新目标。
