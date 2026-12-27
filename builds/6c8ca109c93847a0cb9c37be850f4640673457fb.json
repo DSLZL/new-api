@@ -1,0 +1,12 @@
+{
+  "commit_tag": "v1.0.0-rc.53-DS-6c8ca109c",
+  "digest": "sha256:558c14daa7fca179465b884b81e1f679122aeab13a725e585448b0531d30e7d0",
+  "published_at": "2026-12-27T17:28:41Z",
+  "revision": "6c8ca109c93847a0cb9c37be850f4640673457fb",
+  "sequence": 2,
+  "tag": "v1.0.0-rc.53-DS",
+  "upstream": {
+    "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
+    "tag": "v1.0.0-rc.53"
+  }
+}
