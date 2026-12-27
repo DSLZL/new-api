@@ -95,6 +95,15 @@ def layout(root, descriptors, ref):
     return body
 
 
+def assemble(root, archives, revision, tag):
+    descriptors, platforms = [], []
+    for arch in ("amd64", "arm64"):
+        native, evidence = unpack(root, archives / f"{arch}.tar", arch, revision, tag)
+        descriptors += [native, *evidence]
+        platforms.append(native["digest"])
+    return digest(layout(root, descriptors, "ds")), platforms
+
+
 if __name__ == "__main__":
     archive, arch, revision, tag, dest = sys.argv[1:]
     root = Path(dest)

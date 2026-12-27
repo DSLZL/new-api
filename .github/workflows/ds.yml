@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: '17 * * * *'
   workflow_dispatch:
+    inputs:
+      check_app:
+        description: Check the App installation without writing Git refs or packages
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,12 +27,36 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
+  check-app:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.check_app &&
+      github.repository == 'DSLZL/new-api' && github.ref == 'refs/heads/main'
+    environment: upstream-sync
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          app-id: ${{ vars.UPSTREAM_SYNC_APP_ID }}
+          private-key: ${{ secrets.UPSTREAM_SYNC_APP_PRIVATE_KEY }}
+          owner: DSLZL
+          repositories: new-api
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Verify exact installation scope without writing to the repository
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh api installation/repositories | jq -e '.total_count == 1 and .repositories[0].full_name == "DSLZL/new-api"'
+          gh api repos/DSLZL/new-api/pulls?per_page=1 --silent
+
   prepare:
     permissions:
       contents: read
       pull-requests: read
     if: >-
-      github.repository == 'DSLZL/new-api' && github.ref == 'refs/heads/main' &&
+      github.repository == 'DSLZL/new-api' && github.ref == 'refs/heads/main' && !inputs.check_app &&
       (vars.DS_MODE == 'live' || (vars.DS_MODE == 'stage' && github.event_name != 'schedule'))
     runs-on: ubuntu-latest
     outputs:
@@ -200,6 +229,41 @@ jobs:
           name: oci-${{ matrix.arch }}
           path: ${{ runner.temp }}/${{ matrix.arch }}.tar
           if-no-files-found: error
+
+  rehearse:
+    needs: [prepare, build]
+    if: vars.DS_MODE == 'stage'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: {name: oci-amd64, path: "${{ runner.temp }}/candidate"}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: {name: oci-arm64, path: "${{ runner.temp }}/candidate"}
+      - name: Obtain the previous verified build for the rollback drill
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ vars.DS_ROLLBACK_RUN }}
+        run: |
+          [[ "$PREVIOUS" =~ ^[0-9]+$ ]]
+          gh api "repos/DSLZL/new-api/actions/runs/$PREVIOUS" > "$RUNNER_TEMP/previous.json"
+          jq -e '.head_branch == "main" and .conclusion == "success" and .path == ".github/workflows/ds.yml" and .head_repository.full_name == "DSLZL/new-api"' "$RUNNER_TEMP/previous.json"
+          for arch in amd64 arm64; do
+            gh run download "$PREVIOUS" --repo DSLZL/new-api -n "oci-$arch" --dir "$RUNNER_TEMP/rollback"
+          done
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with: {cosign-release: v3.0.6}
+      - run: sudo apt-get update -qq && sudo apt-get install -y skopeo
+      - name: Check signatures, digest pulls and Compose rollback on loopback
+        env:
+          DS_TAG: ${{ needs.prepare.outputs.tag }}
+          DS_SHA: ${{ needs.prepare.outputs.sha }}
+        run: bash .github/ds/rehearse.sh
 
   publish:
     needs: [prepare, verify, evaluate, build]

@@ -6,8 +6,12 @@
 
 1. 验证 `main` 包含已验收的 `819d5665d`，逐项审查之后的 DS 差异。以 GitHub 仓库变量 `DS_BOOTSTRAP_SHA` 记录最终完整 SHA。上游 `v1.0.0-rc.53` 的首发基准包含两个已纳入的后续官方提交与 fork 的 Waffo 改动。首发前不得合入其他上游代码。
 2. `DS_MODE` 未设置时不运行。设为 `stage` 后，从 `main` 推送或手动启动 `DS releases`。检查 Linux 的前后端全量测试、SQLite、MySQL、PostgreSQL 的实际运行结果及两种原生平台的启动验证。该模式不写 Git 引用、包或发布记录，定时事件跳过。保留同一成功运行的 `oci-amd64` 和 `oci-arm64`，核实归档、平台、来源、版本、提交、SBOM 与构建证明。
+
+   `DS_ROLLBACK_RUN` 指向同一上游版本下已验收且保有两种归档的上一次暂存运行。`rehearse` 在只读运行器内启动回环注册表，复用正式组装函数核对两种架构，验证一次性签名并拒绝错误公钥，随后用隔离 Compose 升级和回滚。一次性密钥只用于本机演练，不作为正式签名信任根。
 3. 存储或迁移变更要在真实三库复核。依照项目规则留存各库版本、命令、新建和从最新发布版升级的结果，至少两次启动，验证数据、约束、索引和幂等性。涉及共享日志路径时单独验证日志库。只有审查这些证据后，维护者才可将 `DS_MIGRATION_REVIEWED_TREE` 设为该候选的 `git rev-parse HEAD^{tree}`。输入变化后重新验证。三库的自动测试始终执行。
 4. 在 fork 设置中保留 `ci.yml`，停用继承的 Docker、Electron、Release 和 GitCode 发布任务，复核新增工作流。为 `upstream-sync` 环境只允许受保护的 `main` 分支。将现有 App 安装授权给本仓库，在该环境设置变量 `UPSTREAM_SYNC_APP_ID` 和密钥 `UPSTREAM_SYNC_APP_PRIVATE_KEY`。令牌只给当前仓库内容及 PR 写权限，工作流变更需人工处理。不要把私钥交给候选测试。
+
+配置 App 后，可以从 `main` 运行 `DS releases` 并只勾选 `check_app`。这条路径只验证短期令牌的仓库范围和 PR 访问能力，不运行发布作业。
 
 ## 同名包的一次性切换
 

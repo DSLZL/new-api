@@ -157,9 +157,18 @@ class NativeArchive(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "subject mismatch"):
                 oci.unpack(root, archive, "arm64", SHA, TAG)
             self.archive(archive, "arm64", SHA)
-            native, proofs = oci.unpack(root, archive, "arm64", SHA, TAG)
-            data = oci.layout(root, [native, *proofs], "ds")
-            self.assertEqual(len(json.loads(data)["manifests"]), 2)
+            archive.rename(root / "arm64.tar")
+            with self.assertRaises(FileNotFoundError):
+                oci.assemble(root, root, SHA, TAG)
+            self.archive(root / "amd64.tar", "amd64", "f" * 40)
+            with self.assertRaisesRegex(ValueError, "revision"):
+                oci.assemble(root, root, SHA, TAG)
+            self.archive(root / "amd64.tar", "amd64", SHA)
+            index, platforms = oci.assemble(root, root, SHA, TAG)
+            data = (root / "blobs" / "sha256" / index[7:]).read_bytes()
+            self.assertEqual(oci.digest(data), index)
+            self.assertEqual(len(json.loads(data)["manifests"]), 4)
+            self.assertEqual(len(set(platforms)), 2)
 
 
 class Reporting(unittest.TestCase):

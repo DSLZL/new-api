@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from control import Status, current
-from oci import DIGEST, digest, layout, unpack
+from oci import DIGEST, assemble, digest
 from sync import REPO, UPSTREAM, api, command, git, now, retry, resolve
 
 IMAGE = "ghcr.io/dslzl/new-api"
@@ -104,13 +104,7 @@ def stage(plan, root, builds):
                 or run["path"] != ".github/workflows/ds.yml" or run["conclusion"] != "success"
                 or run["event"] not in ("push", "workflow_dispatch", "schedule")):
             raise ValueError("Unverified staging run")
-    descriptors, platforms = [], []
-    for arch in ("amd64", "arm64"):
-        archive = Path(os.environ["RUNNER_TEMP"]) / "images" / (arch + ".tar")
-        native, evidence = unpack(root, archive, arch, revision, tag)
-        descriptors += [native, *evidence]
-        platforms.append(native["digest"])
-    index = digest(layout(root, descriptors, "ds"))
+    index, platforms = assemble(root, Path(os.environ["RUNNER_TEMP"]) / "images", revision, tag)
     name = immutable_tag(tag, revision, builds)
     if any(b["revision"] == revision and b["digest"] != index for b in builds):
         raise ValueError("Already published revision has a different digest")
