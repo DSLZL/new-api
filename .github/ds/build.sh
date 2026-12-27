@@ -4,8 +4,10 @@ set -euo pipefail
 [[ "$(go env GOHOSTARCH)" == "$ARCH" ]]
 printf '%s\n' "$DS_TAG" > VERSION
 archive="$RUNNER_TEMP/$ARCH.tar"
+# BuildKit derives in-toto subjects from image names even for local OCI exports.
 for delay in 5 10 20 0; do
   if docker buildx build --platform "linux/$ARCH" --provenance=mode=max --sbom=true \
+    --tag "ghcr.io/dslzl/new-api:$DS_TAG-$DS_SHA" \
     --build-arg "DS_REVISION=$DS_SHA" --label "org.opencontainers.image.revision=$DS_SHA" \
     --label "org.opencontainers.image.source=https://github.com/DSLZL/new-api" \
     --label "org.opencontainers.image.version=$DS_TAG" \

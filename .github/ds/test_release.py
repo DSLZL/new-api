@@ -118,7 +118,7 @@ class Publishing(unittest.TestCase):
 
 
 class NativeArchive(unittest.TestCase):
-    def archive(self, path, architecture, revision, sbom=True):
+    def archive(self, path, architecture, revision, sbom=True, named=True):
         with tarfile.open(path, "w") as archive:
             def put(value, name=None):
                 data = json.dumps(value).encode()
@@ -137,7 +137,8 @@ class NativeArchive(unittest.TestCase):
             types = ["https://slsa.dev/provenance/v1"]
             if sbom:
                 types.append("https://spdx.dev/Document")
-            layers = [put({"predicateType": kind, "subject": [{"digest": {"sha256": image["digest"][7:]}}]})
+            subjects = [{"digest": {"sha256": image["digest"][7:]}}] if named else []
+            layers = [put({"predicateType": kind, "subject": subjects})
                       for kind in types]
             proof = put({"config": put({}), "layers": layers})
             proof["annotations"] = {"vnd.docker.reference.type": "attestation-manifest",
@@ -152,6 +153,9 @@ class NativeArchive(unittest.TestCase):
                 self.archive(archive, arch, rev, sbom)
                 with self.assertRaises(ValueError):
                     oci.unpack(root, archive, "arm64", SHA, TAG)
+            self.archive(archive, "arm64", SHA, named=False)
+            with self.assertRaisesRegex(ValueError, "subject mismatch"):
+                oci.unpack(root, archive, "arm64", SHA, TAG)
             self.archive(archive, "arm64", SHA)
             native, proofs = oci.unpack(root, archive, "arm64", SHA, TAG)
             data = oci.layout(root, [native, *proofs], "ds")
