@@ -1,9 +1,9 @@
 {
   "attempt": {
-    "result": "published",
-    "run": 52126912849
+    "result": "noop",
+    "run": 52130584964
   },
-  "last_checked_at": "2026-12-27T15:14:25Z",
+  "last_checked_at": "2026-12-27T15:31:56Z",
   "published": {
     "commit_tag": "v1.0.0-rc.53-DS-078ef113b",
     "digest": "sha256:dcaaf74fbe9f0a5f2c9f393a7f65f625249187ff2342d6e4d6311819d3abf515",
