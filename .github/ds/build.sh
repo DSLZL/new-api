@@ -23,6 +23,21 @@ python3 .github/ds/oci.py "$archive" "$ARCH" "$DS_SHA" "$DS_TAG" "$RUNNER_TEMP/l
 skopeo copy "oci:$RUNNER_TEMP/layout:native" docker-daemon:ds-native:test
 container=$(docker run --detach -p 127.0.0.1:31337:3000 ds-native:test)
 trap 'docker rm -f "$container" > /dev/null' EXIT
-curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:31337/api/status |
-  jq -e --arg rev "$DS_SHA" --arg tag "$DS_TAG" \
-    '.success and .data.version == $tag and .data.build_version == $tag and .data.build_revision == $rev'
+# Docker can reset the forwarded connection until the app binds its port.
+status="$RUNNER_TEMP/status.json"
+deadline=$((SECONDS + 90))
+while (( SECONDS < deadline )); do
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$container")" != true ]]; then
+    echo "Container exited before readiness"
+    docker inspect -f '{{.State.ExitCode}} {{.State.Error}}' "$container"
+    exit 1
+  fi
+  if curl --silent --fail --max-time 4 -o "$status" http://127.0.0.1:31337/api/status; then
+    jq -e --arg rev "$DS_SHA" --arg tag "$DS_TAG" \
+      '.success and .data.version == $tag and .data.build_version == $tag and .data.build_revision == $rev' "$status"
+    exit 0
+  fi
+  sleep 1
+done
+echo "Timed out waiting for /api/status"
+exit 1
