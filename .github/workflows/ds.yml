@@ -43,7 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BOOTSTRAP_SHA: ${{ vars.DS_BOOTSTRAP_SHA }}
         run: python3 .github/ds/sync.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: plan
           path: |
@@ -79,7 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with: {fetch-depth: 0, persist-credentials: false}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: plan, path: "${{ runner.temp }}/ds"}
       - name: Check out the exact object in a credential-free job
         env:
@@ -103,7 +103,7 @@ jobs:
           TEST_POSTGRES_DSN: postgres://postgres@127.0.0.1:5432/ds_test?sslmode=disable
         run: bash "$RUNNER_TEMP/verify.sh"
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ matrix.side }}
           path: ${{ runner.temp }}/results
@@ -119,9 +119,9 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with: {fetch-depth: 0, persist-credentials: false}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: plan}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: '{baseline,candidate}'
           path: reports
@@ -130,7 +130,7 @@ jobs:
           REVIEWED_TREE: ${{ vars.DS_MIGRATION_REVIEWED_TREE }}
           VERIFICATION_JOB: ${{ needs.verify.result }}
         run: python3 .github/ds/evaluate.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: {name: findings, path: findings.json}
       - if: vars.DS_MODE == 'stage' && steps.check.outputs.result != 'verified'
         run: |
@@ -150,14 +150,14 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with: {fetch-depth: 0, persist-credentials: false}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: plan}
       - if: needs.evaluate.result == 'success'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: findings, path: "${{ runner.temp }}/findings"}
       - id: app
         if: needs.prepare.outputs.mode == 'merge' || needs.prepare.outputs.mode == 'repair' || needs.evaluate.outputs.result == 'repair'
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
         with:
           app-id: ${{ vars.UPSTREAM_SYNC_APP_ID }}
           private-key: ${{ secrets.UPSTREAM_SYNC_APP_PRIVATE_KEY }}
@@ -194,7 +194,7 @@ jobs:
           DS_TAG: ${{ needs.prepare.outputs.tag }}
           DS_SHA: ${{ needs.prepare.outputs.sha }}
         run: bash .github/ds/build.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: oci-${{ matrix.arch }}
           path: ${{ runner.temp }}/${{ matrix.arch }}.tar
@@ -217,17 +217,17 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with: {fetch-depth: 0, persist-credentials: false}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: plan}
       - if: needs.prepare.outputs.mode == 'publish' && needs.build.result != 'failure'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: oci-amd64
           path: ${{ runner.temp }}/images
           github-token: ${{ github.token }}
           run-id: ${{ needs.prepare.outputs.sha == vars.DS_BOOTSTRAP_SHA && vars.DS_STAGED_RUN || github.run_id }}
       - if: needs.prepare.outputs.mode == 'publish' && needs.build.result != 'failure'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: oci-arm64
           path: ${{ runner.temp }}/images
