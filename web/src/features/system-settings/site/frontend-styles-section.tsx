@@ -87,8 +87,8 @@ export function FrontendStylesSection() {
   if (!query.data) return <ErrorState onRetry={() => void query.refetch()} />
   const config = draft ?? query.data
   const layouts = [
-    { value: 'team', label: t('Team layout') },
-    { value: 'default', label: t('Classic layout') },
+    { value: 'team', label: t('New version') },
+    { value: 'default', label: t('Old version') },
   ] as const
 
   return (

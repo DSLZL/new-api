@@ -83,7 +83,7 @@ export function FrontendStyleSwitcher() {
         >
           {styles.map(({ id }) => (
             <DropdownMenuRadioItem key={id} value={id} closeOnClick>
-              {id === 'team' ? t('Team layout') : t('Classic layout')}
+              {id === 'team' ? t('New version') : t('Old version')}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

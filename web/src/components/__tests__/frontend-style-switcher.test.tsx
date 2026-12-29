@@ -40,7 +40,7 @@ function renderSwitcher() {
   )
 }
 
-it('hides the switch when the site only allows the team layout', async () => {
+it('hides the switch when the site only allows the new version', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { active: 'team', styles: [{ id: 'team' }] } },
   })
@@ -53,7 +53,7 @@ it('hides the switch when the site only allows the team layout', async () => {
   ).toBeNull()
 })
 
-it('keeps the classic console usable when the layout service is unavailable', async () => {
+it('keeps the old version usable when the layout service is unavailable', async () => {
   vi.spyOn(api, 'get').mockRejectedValue(new Error('Offline'))
   renderSwitcher()
   expect(
@@ -64,7 +64,7 @@ it('keeps the classic console usable when the layout service is unavailable', as
   ).toBeNull()
 })
 
-it('switches from the team chat to the classic starter prompts without leaving the page', async () => {
+it('switches to the old version with starter prompts without leaving the page', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
@@ -82,11 +82,9 @@ it('switches from the team chat to the classic starter prompts without leaving t
   const user = userEvent.setup()
   await user.click(trigger)
   expect(
-    await screen.findByRole('menuitemradio', { name: 'Team layout' })
+    await screen.findByRole('menuitemradio', { name: 'New version' })
   ).toHaveAttribute('aria-checked', 'true')
-  await user.click(
-    screen.getByRole('menuitemradio', { name: 'Classic layout' })
-  )
+  await user.click(screen.getByRole('menuitemradio', { name: 'Old version' }))
   expect(
     await screen.findByRole('button', { name: 'Analyze data' })
   ).toBeInTheDocument()

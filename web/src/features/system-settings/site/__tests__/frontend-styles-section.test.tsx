@@ -28,7 +28,7 @@ import { FrontendStylesSection } from '../frontend-styles-section'
 
 afterEach(() => vi.restoreAllMocks())
 
-it('saves classic as the site default and limits the enabled list when personal switching is turned off', async () => {
+it('saves the old version as the site default and limits the enabled list when personal switching is turned off', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { default_style: 'team', allow_all: true } },
   })
@@ -54,11 +54,9 @@ it('saves classic as the site default and limits the enabled list when personal 
     const field = await screen.findByRole('combobox', {
       name: 'Site default frontend style',
     })
-    expect(field).toHaveTextContent('Team layout')
+    expect(field).toHaveTextContent('New version')
     await user.click(field)
-    await user.click(
-      await screen.findByRole('option', { name: 'Classic layout' })
-    )
+    await user.click(await screen.findByRole('option', { name: 'Old version' }))
     await user.click(
       screen.getByRole('switch', { name: 'Allow personal layout switching' })
     )
@@ -66,7 +64,7 @@ it('saves classic as the site default and limits the enabled list when personal 
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith('/api/frontend/admin/config', saved)
     )
-    expect(field).toHaveTextContent('Classic layout')
+    expect(field).toHaveTextContent('Old version')
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
   } finally {
     actions.remove()
