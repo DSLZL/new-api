@@ -4,9 +4,15 @@ set -euo pipefail
 [[ "$(go env GOHOSTARCH)" == "$ARCH" ]]
 printf '%s\n' "$DS_TAG" > VERSION
 archive="$RUNNER_TEMP/$ARCH.tar"
+cache=()
+if [[ -n "${ACTIONS_RUNTIME_TOKEN:-}" && -n "${ACTIONS_RESULTS_URL:-}" ]]; then
+  cache=(--cache-from "type=gha,version=2,scope=ds-$ARCH"
+         --cache-to "type=gha,version=2,scope=ds-$ARCH,mode=max,ignore-error=true")
+fi
 # BuildKit derives in-toto subjects from image names even for local OCI exports.
 for delay in 5 10 20 0; do
   if docker buildx build --platform "linux/$ARCH" --provenance=mode=max --sbom=true \
+    "${cache[@]}" \
     --tag "ghcr.io/dslzl/new-api:$DS_TAG-$DS_SHA" \
     --build-arg "DS_REVISION=$DS_SHA" --label "org.opencontainers.image.revision=$DS_SHA" \
     --label "org.opencontainers.image.source=https://github.com/DSLZL/new-api" \
@@ -15,6 +21,8 @@ for delay in 5 10 20 0; do
     break
   fi
   [[ "$delay" != 0 ]] || exit 1
+  # Retry locally even if the remote cache could not be imported.
+  cache=()
   sleep "$delay"
 done
 sudo apt-get update -qq

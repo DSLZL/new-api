@@ -118,6 +118,30 @@ class Publishing(unittest.TestCase):
 
 
 class NativeArchive(unittest.TestCase):
+    def test_cache_failure_retries_the_same_revision_without_remote_cache(self):
+        script = Path(__file__).with_name("build.sh").resolve()
+        with TemporaryDirectory() as tmp:
+            result = subprocess.run(["bash", "-c", """
+                git() { echo "$DS_SHA"; }
+                go() { echo "$ARCH"; }
+                sleep() { :; }
+                docker() {
+                    echo "$*"
+                    [[ "$*" == *--cache-from* ]] && return 1
+                    exit 0
+                }
+                source "$1"
+            """, "test", script.as_posix()], cwd=tmp, capture_output=True, text=True, check=True,
+                env=dict(os.environ, ARCH="arm64", DS_SHA=SHA, DS_TAG=TAG, RUNNER_TEMP=tmp,
+                         ACTIONS_RUNTIME_TOKEN="fixture", ACTIONS_RESULTS_URL="https://example.invalid/"))
+        attempts = result.stdout.splitlines()
+        self.assertEqual(len(attempts), 2, result.stdout)
+        first, retry = attempts
+        self.assertIn("scope=ds-arm64", first)
+        self.assertIn("--cache-to", first)
+        self.assertNotIn("--cache-", retry)
+        self.assertIn(f"DS_REVISION={SHA}", retry)
+
     def archive(self, path, architecture, revision, sbom=True, named=True):
         with tarfile.open(path, "w") as archive:
             def put(value, name=None):

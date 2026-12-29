@@ -14,6 +14,39 @@ from sync import candidate, git
 
 
 class ShardTests(unittest.TestCase):
+    def test_go_cache_only_for_packages_without_database_tests(self):
+        script = Path(__file__).with_name("verify.sh").resolve()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ("relaykit", "tokenkit", "pluginkit", "web/dist"):
+                (root / folder).mkdir(parents=True)
+            (root / "web/dist/index.html").write_text("web")
+            subprocess.run(["bash", "-c", """
+                export RUNNER_TEMP="$PWD" PART=go DS_TAG=trial DS_SHA=head
+                bun() { :; }
+                go() {
+                    case "$1" in
+                        list)
+                            echo 'ordinary [testing] []'
+                            if [[ $PWD == "$RUNNER_TEMP" ]]; then
+                                echo 'app/model [] []'
+                                echo 'app/pkg/perf_metrics [app/model] []'
+                                echo 'app/controller [gorm.io/gorm] []'
+                                echo 'app/external [] [database/sql]'
+                            fi ;;
+                        test) echo "$*" ;;
+                    esac
+                }
+                source "$1"
+            """, "test", script.as_posix()], cwd=tmp, stdout=subprocess.PIPE, check=True)
+            reports = root / "results"
+            self.assertEqual((reports / "root.jsonl").read_text().splitlines(), [
+                "test -json ordinary",
+                "test -count=1 -json app/model app/pkg/perf_metrics app/controller app/external",
+            ])
+            for module in ("relaykit", "tokenkit", "pluginkit"):
+                self.assertEqual((reports / f"{module}.jsonl").read_text().strip(), "test -json ordinary")
+
     def test_missing_or_invalid_history_uses_file_sizes(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "web-times.json"

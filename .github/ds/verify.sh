@@ -49,11 +49,32 @@ for module in . relaykit tokenkit pluginkit; do
     echo "Building packages"
     go build ./...
     echo "Running package tests"
-    # Same module boundaries as make test, plus the root package with real assets.
-    go test -count=1 -json ./... > "$out/${module/./root}.jsonl" || {
-      tail -n 40 "$out/${module/./root}.jsonl"
+    # Go caches whole packages. perf_metrics opens its database through model.InitDB.
+    packages=$(go list -f '{{.ImportPath}} {{.TestImports}} {{.XTestImports}}' ./...)
+    cached=()
+    database=()
+    while read -r package imports; do
+      if [[ $package == */model || $package == */pkg/perf_metrics ||
+            $imports == *gorm.io/* || $imports == *database/sql* || $imports == *github.com/glebarez/sqlite* ]]; then
+        database+=("$package")
+      else
+        cached+=("$package")
+      fi
+    done <<< "$packages"
+
+    report="$out/${module/./root}.jsonl"
+    : > "$report"
+    failed=0
+    if (( ${#cached[@]} )); then
+      go test -json "${cached[@]}" >> "$report" || failed=1
+    fi
+    if (( ${#database[@]} )); then
+      go test -count=1 -json "${database[@]}" >> "$report" || failed=1
+    fi
+    if (( failed )); then
+      tail -n 40 "$report"
       exit 1
-    }
+    fi
   )
   echo "::endgroup::"
 done

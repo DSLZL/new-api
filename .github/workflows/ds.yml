@@ -141,8 +141,30 @@ jobs:
           fi
           echo "DS_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - if: matrix.part == 'go'
+        id: go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with: {go-version-file: go.mod, cache: false}
+        with:
+          go-version-file: go.mod
+          cache: ${{ env.DS_SHA == github.sha }}
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+            pluginkit/go.sum
+      # A proposed merge may read main's setup-go cache but must never save it.
+      - if: matrix.part == 'go' && env.DS_SHA != github.sha
+        run: |
+          echo "GO_CACHE_PREFIX=setup-go-$RUNNER_OS-${RUNNER_ARCH,,}-$ImageOS-go-${{ steps.go.outputs.go-version }}-" >> "$GITHUB_ENV"
+          echo "GO_MOD_CACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GO_BUILD_CACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      - if: matrix.part == 'go' && env.DS_SHA != github.sha
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.GO_MOD_CACHE }}
+            ${{ env.GO_BUILD_CACHE }}
+          key: ${{ env.GO_CACHE_PREFIX }}${{ hashFiles('go.sum', 'relaykit/go.sum', 'tokenkit/go.sum', 'pluginkit/go.sum') }}
+          restore-keys: ${{ env.GO_CACHE_PREFIX }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with: {bun-version: '1.4.4'}
       - name: Verify ${{ matrix.side }} / ${{ matrix.part }}
@@ -240,12 +262,29 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with: {persist-credentials: false}
       - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c
+      # The gha layer exporter does not include mutable Go cache mounts.
+      - id: go-build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/ds-go-build
+          key: ds-go-build-${{ matrix.arch }}-${{ hashFiles('Dockerfile') }}-${{ hashFiles('go.mod', 'go.sum', 'relaykit/go.mod', 'tokenkit/go.mod', 'pluginkit/go.mod') }}
+          restore-keys: ds-go-build-${{ matrix.arch }}-${{ hashFiles('Dockerfile') }}-
+      - uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723
+        continue-on-error: true
+        with:
+          cache-map: '{"${{ runner.temp }}/ds-go-build":"/root/.cache/go-build"}'
+          scratch-dir: ${{ runner.temp }}/ds-go-scratch
+          utility-image: ghcr.io/containerd/busybox@sha256:52f73a0a43a16cf37cd0720c90887ce972fe60ee06a687ee71fb93a7ca601df7
+          skip-extraction: ${{ steps.go-build.outputs.cache-hit == 'true' }}
       - name: Build and smoke-test the native OCI archive
+        # JS actions receive the runtime credentials Buildx needs for type=gha.
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           ARCH: ${{ matrix.arch }}
           DS_TAG: ${{ needs.prepare.outputs.tag }}
           DS_SHA: ${{ needs.prepare.outputs.sha }}
-        run: bash .github/ds/build.sh
+        with:
+          script: await exec.exec('bash', ['.github/ds/build.sh'])
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: oci-${{ matrix.arch }}
