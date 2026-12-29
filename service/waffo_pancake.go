@@ -1,12 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -29,6 +34,7 @@ type WaffoPancakeCreateSessionParams struct {
 	BuyerIdentity           string
 	PriceSnapshot           *WaffoPancakePriceSnapshot
 	BuyerEmail              string
+	CheckoutMethod          string
 	ExpiresInSeconds        *int
 	OrderMerchantExternalID string
 }
@@ -143,12 +149,15 @@ func CreateWaffoPancakeCheckoutSession(ctx context.Context, params *WaffoPancake
 		BuyerIdentity: params.BuyerIdentity,
 	}
 	if params.PriceSnapshot != nil {
-		sdkParams.PriceSnapshot = &pancake.PriceInfo{
+		sdkParams.PriceSnapshot = &pancake.PriceSnapshot{
 			Amount:      params.PriceSnapshot.Amount,
 			TaxCategory: pancake.TaxCategory(params.PriceSnapshot.TaxCategory),
 		}
 	}
 
+	if params.CheckoutMethod != "" {
+		sdkParams.IncludePaymentMethods = []pancake.PaymentMethod{pancake.PaymentMethod(params.CheckoutMethod)}
+	}
 	session, err := client.Checkout.Authenticated.Create(ctx, sdkParams)
 	if err != nil {
 		var rejection *pancake.Error
@@ -167,6 +176,65 @@ func CreateWaffoPancakeCheckoutSession(ctx context.Context, params *WaffoPancake
 		Token:          session.Token,
 		TokenExpiresAt: session.TokenExpiresAt,
 	}, nil
+}
+
+// PersonalCheckoutURL submits the confirmed mainland China billing details with
+// the buyer's own session. An empty URL means the order may already exist.
+func (s *WaffoPancakeCheckoutSession) PersonalCheckoutURL(ctx context.Context, environment, tradeNo string) string {
+	expires, err := time.Parse(time.RFC3339, s.TokenExpiresAt)
+	if err != nil || !expires.After(time.Now()) || s.Token == "" || (environment != "prod" && environment != "test") {
+		return s.CheckoutURL
+	}
+	// The SDK issues the buyer token but has no create-order method.
+	body, err := common.Marshal(map[string]any{
+		"checkoutSessionId": s.SessionID,
+		"language":          "zh-Hans",
+		"billingDetail":     pancake.BillingDetail{Country: "CN", IsBusiness: false},
+	})
+	if err != nil {
+		return s.CheckoutURL
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pancake.DefaultBaseURL+"/v1/actions/onetime-order/create-order", bytes.NewReader(body))
+	if err != nil {
+		return s.CheckoutURL
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+	req.Header.Set("X-Environment", environment)
+	req.Header.Set("X-Idempotency-Key", tradeNo)
+	client := http.Client{
+		Transport:     http.DefaultClient.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound, http.StatusForbidden, http.StatusUnauthorized:
+		return s.CheckoutURL
+	}
+	var result struct {
+		Data struct {
+			CheckoutURL string `json:"checkoutUrl"`
+		} `json:"data"`
+		Errors []any `json:"errors"`
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 || common.DecodeJson(io.LimitReader(res.Body, 1<<20), &result) != nil || len(result.Errors) != 0 {
+		return ""
+	}
+	host := "cashier.waffo.com"
+	if environment == "test" {
+		host = "cashier-sandbox.waffo.com"
+	}
+	u, err := url.Parse(result.Data.CheckoutURL)
+	if err != nil || u.Scheme != "https" || u.Host != host || u.User != nil {
+		return ""
+	}
+	return result.Data.CheckoutURL
 }
 
 func optionalString(s string) *string {

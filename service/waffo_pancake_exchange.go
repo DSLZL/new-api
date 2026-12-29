@@ -2,17 +2,20 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/singleflight"
 )
 
 type PancakeExchangeSettings struct {
@@ -70,10 +73,81 @@ func PancakeSettings() (PancakeExchangeSettings, error) {
 	return s, err
 }
 
+// Only the active wallet product's currency list is shared. Rates, quotes and
+// confirmations are still computed for each request.
+type pancakeCurrencyList struct {
+	key        string
+	currencies []string
+	expires    time.Time
+}
+
+var walletCurrencies atomic.Pointer[pancakeCurrencyList]
+var walletCurrencyRequests singleflight.Group
+
+func (s PancakeExchangeSettings) WalletCurrencies(ctx context.Context, checkout bool) ([]string, error) {
+	common.OptionMapRWMutex.RLock()
+	storeID, productID := setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID
+	merchant, secret := setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey
+	common.OptionMapRWMutex.RUnlock()
+	key := fmt.Sprintf("%s:%s:%s:%s:%x", s.Environment, merchant, storeID, productID, sha256.Sum256([]byte(secret)))
+	load := func(ctx context.Context) (*pancakeCurrencyList, error) {
+		currencies, err := pancakeProductCurrencies(ctx, merchant, secret, storeID, productID)
+		if err != nil {
+			return nil, err
+		}
+		return &pancakeCurrencyList{key: key, currencies: currencies, expires: time.Now().Add(time.Minute)}, nil
+	}
+	if checkout {
+		// A checkout never waits for a preview or trusts its currency list.
+		current, err := load(ctx)
+		walletCurrencyRequests.Forget(key)
+		if err != nil {
+			// A new empty snapshot also invalidates in-flight writes on a cold cache.
+			walletCurrencies.Store(&pancakeCurrencyList{})
+			return nil, err
+		}
+		walletCurrencies.Store(current)
+		return slices.Clone(current.currencies), nil
+	}
+	cached := walletCurrencies.Load()
+	if cached != nil && cached.key == key && time.Now().Before(cached.expires) {
+		return slices.Clone(cached.currencies), nil
+	}
+	flight := walletCurrencyRequests.DoChan(key, func() (any, error) {
+		cached := walletCurrencies.Load()
+		if cached != nil && cached.key == key && time.Now().Before(cached.expires) {
+			return cached, nil
+		}
+		// The upstream timeout bounds the shared request even if its first viewer leaves.
+		current, err := load(context.WithoutCancel(ctx))
+		if err == nil {
+			walletCurrencies.CompareAndSwap(cached, current)
+		}
+		return current, err
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-flight:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		return slices.Clone(result.Val.(*pancakeCurrencyList).currencies), nil
+	}
+}
+
+// PancakeProductCurrencies is a live lookup for an explicitly selected product.
 func PancakeProductCurrencies(ctx context.Context, storeID, productID string) ([]string, error) {
+	common.OptionMapRWMutex.RLock()
+	merchant, secret := setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey
+	common.OptionMapRWMutex.RUnlock()
+	return pancakeProductCurrencies(ctx, merchant, secret, storeID, productID)
+}
+
+func pancakeProductCurrencies(ctx context.Context, merchant, secret, storeID, productID string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	catalog, err := ListWaffoPancakeCatalog(ctx, setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey)
+	catalog, err := ListWaffoPancakeCatalog(ctx, merchant, secret)
 	if err != nil {
 		return nil, fmt.Errorf("Pancake catalog unavailable")
 	}

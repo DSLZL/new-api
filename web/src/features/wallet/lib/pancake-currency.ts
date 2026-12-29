@@ -16,6 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { PancakeMethod } from '../types'
+
+export function supportsPancakeMethod(
+  method: PancakeMethod | undefined,
+  currency: string,
+  price: number
+) {
+  if (!method) return true
+  if (currency !== 'CNY' && currency !== 'USD') return false
+  if (method === 'wechat') return price <= (currency === 'CNY' ? 3000 : 420)
+  return currency !== 'CNY' || price <= 300000
+}
+
 const euro = new Set(
   'AT BE BG CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK'.split(' ')
 )

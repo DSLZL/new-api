@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { queryOptions } from '@tanstack/react-query'
+
 import { api } from '@/lib/api'
+import { createServerError } from '@/lib/server-error-message'
 
 import type {
   RedemptionRequest,
@@ -183,6 +186,33 @@ export async function calculateWaffoPancakeAmount(
     skipBusinessError: true,
   } as Record<string, unknown>)
   return res.data
+}
+
+// Only the currency list and country hint can be reused across dialogs.
+export function pancakeCurrenciesQuery(userId: number) {
+  return queryOptions({
+    queryKey: ['wallet', 'pancake-currencies', userId],
+    queryFn: async ({ signal }) => {
+      const response = await calculateWaffoPancakeAmount(
+        { direction: 'currencies' },
+        signal
+      )
+      const data = response.data
+      if (
+        !isApiSuccess(response) ||
+        !data ||
+        typeof data === 'string' ||
+        !data.currencies?.length
+      ) {
+        throw createServerError(response)
+      }
+      return data
+    },
+    staleTime: 30_000,
+    gcTime: 30_000,
+    retry: false,
+    meta: { errorToast: false },
+  })
 }
 
 /**

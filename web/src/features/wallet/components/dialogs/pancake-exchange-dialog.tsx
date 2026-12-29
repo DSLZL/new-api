@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,14 +26,26 @@ import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-import { calculateWaffoPancakeAmount, isApiSuccess } from '../../api'
+import {
+  calculateWaffoPancakeAmount,
+  isApiSuccess,
+  pancakeCurrenciesQuery,
+} from '../../api'
 import { useWaffoPancakePayment } from '../../hooks/use-waffo-pancake-payment'
-import { preferredPancakeCurrency } from '../../lib/pancake-currency'
+import {
+  preferredPancakeCurrency,
+  supportsPancakeMethod,
+} from '../../lib/pancake-currency'
 import { getPaymentErrorTranslation } from '../../lib/payment'
-import type { PancakeInput, PancakePreview } from '../../types'
+import type {
+  PancakeCheckoutProps,
+  PancakeInput,
+  PancakePreview,
+} from '../../types'
+import { PancakeBillingRegion } from '../pancake-billing-region'
 import { PancakeQuoteDetails } from '../pancake-quote-details'
 
-interface Props {
+interface Props extends PancakeCheckoutProps {
   userId: number
   initialAmount: number
   targetInTokens?: boolean
@@ -40,13 +53,20 @@ interface Props {
 }
 
 export function PancakeExchangeDialog({
+  pancakeMethod,
+  onUseHosted,
+  onCheckout,
   userId,
   initialAmount,
   targetInTokens,
   onOpenChange,
 }: Props) {
   const { t } = useTranslation()
-  const { processing, processWaffoPancakePayment } = useWaffoPancakePayment()
+  const queryClient = useQueryClient()
+  const { processing, processWaffoPancakePayment } = useWaffoPancakePayment(
+    onCheckout,
+    pancakeMethod
+  )
   const [currencies, setCurrencies] = useState<string[]>([])
   const [input, setInput] = useState<PancakeInput>({
     direction: 'target',
@@ -54,31 +74,18 @@ export function PancakeExchangeDialog({
     value: initialAmount ? String(initialAmount) : '',
   })
   const [preview, setPreview] = useState<PancakePreview>()
+  const [typing, setTyping] = useState(false)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
 
   useEffect(() => {
-    const controller = new AbortController()
+    let cancelled = false
     async function load() {
       try {
-        const response = await calculateWaffoPancakeAmount(
-          { direction: 'currencies' },
-          controller.signal
+        const data = await queryClient.fetchQuery(
+          pancakeCurrenciesQuery(userId)
         )
-        if (controller.signal.aborted) return
-        const data = response.data
-        if (
-          !isApiSuccess(response) ||
-          !data ||
-          typeof data === 'string' ||
-          !data.currencies.length
-        ) {
-          setError(
-            getPaymentErrorTranslation(response) ??
-              t('Failed to fetch the catalog')
-          )
-          return
-        }
+        if (cancelled) return
         setPreview(undefined)
         setError('')
         setCurrencies(data.currencies)
@@ -91,20 +98,26 @@ export function PancakeExchangeDialog({
             userId
           ),
         }))
-      } catch {
-        if (!controller.signal.aborted) {
-          setError(t('Failed to fetch the catalog'))
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            getPaymentErrorTranslation(
+              err instanceof Error ? err.cause : undefined
+            ) ?? t('Failed to fetch the catalog')
+          )
         }
       }
     }
     void load()
-    return () => controller.abort()
-  }, [userId, retry, t])
+    return () => {
+      cancelled = true
+    }
+  }, [queryClient, userId, retry, t])
 
   useEffect(() => {
     if (!input.currency || !input.value) return
     const controller = new AbortController()
-    const timer = setTimeout(async () => {
+    async function quote() {
       try {
         const response = await calculateWaffoPancakeAmount(
           input,
@@ -125,20 +138,29 @@ export function PancakeExchangeDialog({
       } catch {
         if (!controller.signal.aborted) setError(t('Payment request failed'))
       }
-    }, 350)
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    if (typing) timer = setTimeout(quote, 350)
+    else void quote()
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [input, t])
+  }, [input, typing, t])
 
   function change(fields: Partial<PancakeInput>) {
+    setTyping(fields.value !== undefined && !fields.direction)
     setPreview(undefined)
     setError('')
     setInput((prev) => ({ ...prev, ...fields }))
   }
 
   const target = input.direction === 'target'
+  const available = supportsPancakeMethod(
+    pancakeMethod,
+    input.currency,
+    Number(preview?.quote.price ?? 0)
+  )
   const targetAmount = targetInTokens
     ? preview?.quote.quota
     : preview?.quote.credit
@@ -161,7 +183,7 @@ export function PancakeExchangeDialog({
             {t('Cancel')}
           </Button>
           <Button
-            disabled={!preview || processing}
+            disabled={!preview || processing || !available}
             onClick={async () => {
               if (!preview) return
               let changedQuote = false
@@ -176,6 +198,9 @@ export function PancakeExchangeDialog({
               if (success) {
                 onOpenChange(false)
               } else if (!changedQuote) {
+                void queryClient.invalidateQueries(
+                  pancakeCurrenciesQuery(userId)
+                )
                 setPreview(undefined)
                 setError(t('Payment request failed'))
               }
@@ -256,6 +281,14 @@ export function PancakeExchangeDialog({
             />
           </div>
         </div>
+        {pancakeMethod && input.currency && (
+          <PancakeBillingRegion
+            method={pancakeMethod}
+            available={available}
+            processing={processing}
+            onUseHosted={onUseHosted}
+          />
+        )}
         {error && (
           <div role='alert' className='text-destructive text-sm'>
             {error}
@@ -264,6 +297,9 @@ export function PancakeExchangeDialog({
                 size='sm'
                 variant='link'
                 onClick={() => {
+                  void queryClient.invalidateQueries(
+                    pancakeCurrenciesQuery(userId)
+                  )
                   setCurrencies([])
                   change({ currency: '' })
                   setRetry((n) => n + 1)

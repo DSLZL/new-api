@@ -1,0 +1,185 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useQuery } from '@tanstack/react-query'
+import { ExternalLink, RefreshCw } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import {
+  WebPreview,
+  WebPreviewBody,
+} from '@/components/ai-elements/web-preview'
+import { Dialog } from '@/components/dialog'
+import { LoadingState } from '@/components/loading-state'
+import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
+
+import { getUserBillingHistory, isApiSuccess } from '../../api'
+import { PAYMENT_TYPES } from '../../constants'
+import { getPaymentIcon } from '../../lib'
+import { getStatusConfig } from '../../lib/billing'
+import type { PancakeCheckout } from '../../types'
+
+interface Props {
+  checkout: PancakeCheckout
+  onClose: () => void
+  onPaid: () => void
+}
+
+export function PancakeCheckoutDialog(props: Props) {
+  const { t } = useTranslation()
+  const { orderId, method, expiresAt, url } = props.checkout
+  const [expired, setExpired] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const { onPaid } = props
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setExpired(true),
+      Math.max(0, expiresAt - Date.now())
+    )
+    return () => clearTimeout(timer)
+  }, [expiresAt])
+
+  // The provider page and return URL cannot establish that quota was credited.
+  const order = useQuery({
+    queryKey: ['pancake-checkout', orderId],
+    queryFn: async () => {
+      const result = await getUserBillingHistory(1, 1, orderId)
+      if (!isApiSuccess(result)) {
+        throw new Error('Failed to load billing history')
+      }
+      return (
+        result.data?.items.find(
+          (item) =>
+            item.trade_no === orderId &&
+            item.payment_method === PAYMENT_TYPES.WAFFO_PANCAKE
+        )?.status ?? 'pending'
+      )
+    },
+    retry: false,
+    meta: { errorToast: false },
+    gcTime: 0,
+    refetchInterval: (query) => {
+      const status = query.state.data ?? 'pending'
+      if (expired || (status !== 'pending' && status !== 'paid')) return false
+      return query.state.error ? 15000 : 5000
+    },
+  })
+  useEffect(() => {
+    if (order.data === 'success') onPaid()
+  }, [order.data, onPaid])
+
+  let status = order.data ?? 'pending'
+  if (expired && status === 'pending') status = 'expired'
+  const badge = getStatusConfig(status)
+  const frameUrl = status === 'pending' ? url : undefined
+  let title = 'Waffo Pancake'
+  if (method === 'wechat') title = t('WeChat Pay')
+  if (method === 'alipay') title = t('Alipay')
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose()
+      }}
+      title={
+        <span className='flex items-center gap-2'>
+          <span aria-hidden>
+            {getPaymentIcon(
+              method === 'wechat'
+                ? 'wxpay'
+                : (method ?? PAYMENT_TYPES.WAFFO_PANCAKE),
+              'size-5'
+            )}
+          </span>
+          {title}
+        </span>
+      }
+      description={orderId}
+      descriptionClassName='truncate font-mono text-xs'
+      headerClassName='pr-8'
+      contentClassName='gap-3 max-sm:top-auto max-sm:bottom-0 max-sm:max-w-full max-sm:translate-y-0 max-sm:rounded-b-none sm:max-w-xl'
+      contentHeight={frameUrl ? 'min(70dvh, 42rem)' : 'auto'}
+      bodyClassName='h-full'
+      footerClassName='flex-row items-center justify-between sm:justify-between sm:py-4'
+      footer={
+        <>
+          <Button
+            size='sm'
+            variant='ghost'
+            onClick={() => void order.refetch()}
+            disabled={order.isFetching}
+          >
+            <RefreshCw className='size-4' />
+            {t('Refresh')}
+          </Button>
+          {frameUrl && (
+            <Button
+              size='sm'
+              variant='outline'
+              render={
+                <a href={frameUrl} target='_blank' rel='noopener noreferrer' />
+              }
+            >
+              {t('Open in new tab')}
+              <ExternalLink className='size-4' />
+            </Button>
+          )}
+        </>
+      }
+    >
+      {order.isError && (
+        <p className='text-destructive text-sm' role='alert'>
+          {t('Failed to load billing history')}
+        </p>
+      )}
+      {frameUrl ? (
+        <WebPreview className='relative overflow-hidden bg-white'>
+          {loading && (
+            <LoadingState className='bg-background pointer-events-none absolute inset-0' />
+          )}
+          <WebPreviewBody
+            title='Waffo Pancake'
+            className='size-full border-0'
+            referrerPolicy='no-referrer'
+            src={frameUrl}
+            onLoad={() => setLoading(false)}
+          />
+        </WebPreview>
+      ) : (
+        <div
+          role='status'
+          className='flex flex-col items-center gap-3 py-8 text-center'
+        >
+          <StatusBadge
+            label={t(badge.label)}
+            variant={badge.variant}
+            showDot
+            copyable={false}
+          />
+          {status === 'pending' && (
+            <p className='text-muted-foreground text-sm'>
+              {t('Checking this order. Please do not pay again.')}
+            </p>
+          )}
+        </div>
+      )}
+    </Dialog>
+  )
+}

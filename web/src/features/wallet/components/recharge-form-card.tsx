@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Gift, ExternalLink, Loader2, Receipt, WalletCards } from 'lucide-react'
-import { useState, useEffect } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -116,17 +115,7 @@ export function RechargeFormCard({
   enableWaffoPancakeTopup,
 }: RechargeFormCardProps) {
   const { t } = useTranslation()
-  const [localAmount, setLocalAmount] = useState(topupAmount.toString())
-
-  useEffect(() => {
-    // Empty string must survive, otherwise the field can never be cleared
-    setLocalAmount((prev) =>
-      prev === '' && topupAmount === 0 ? prev : topupAmount.toString()
-    )
-  }, [topupAmount])
-
   const handleAmountChange = (value: string) => {
-    setLocalAmount(value)
     const numValue = topupInfo?.waffo_pancake_exchange
       ? Number(value)
       : Number.parseInt(value) || 0
@@ -141,8 +130,29 @@ export function RechargeFormCard({
     enableWaffoTopup ||
     enableWaffoPancakeTopup
   const hasAnyTopup = hasConfigurableTopup || enableCreemTopup
-  const hasStandardPaymentMethods =
-    Array.isArray(topupInfo?.pay_methods) && topupInfo.pay_methods.length > 0
+  const methods = (topupInfo?.pay_methods ?? []).flatMap<PaymentMethod>(
+    (method) => {
+      if (!enableWaffoPancakeTopup || !isWaffoPancakePayment(method.type)) {
+        return [method]
+      }
+      return [
+        {
+          ...method,
+          name: t('WeChat Pay'),
+          icon: undefined,
+          pancakeMethod: 'wechat',
+        },
+        {
+          ...method,
+          name: t('Alipay'),
+          icon: undefined,
+          pancakeMethod: 'alipay',
+        },
+        { ...method, name: t('Other payment methods') },
+      ]
+    }
+  )
+  const hasStandardPaymentMethods = methods.length > 0
   const hasWaffoPaymentMethods =
     Array.isArray(waffoPayMethods) && waffoPayMethods.length > 0
   const minTopup = getMinTopupAmount(topupInfo)
@@ -314,7 +324,7 @@ export function RechargeFormCard({
                     id='topup-amount'
                     step={topupInfo?.waffo_pancake_exchange ? 'any' : 1}
                     type='number'
-                    value={localAmount}
+                    value={topupAmount || ''}
                     onChange={(e) => handleAmountChange(e.target.value)}
                     min={minTopup}
                     placeholder={t('Minimum {{amount}}', { amount: minTopup })}
@@ -343,7 +353,10 @@ export function RechargeFormCard({
                 </Label>
                 {hasStandardPaymentMethods ? (
                   <div className='grid grid-cols-2 gap-1.5 sm:gap-3 lg:grid-cols-3'>
-                    {topupInfo?.pay_methods?.map((method) => {
+                    {methods.map((method) => {
+                      const key = method.pancakeMethod
+                        ? `${method.type}-${method.pancakeMethod}`
+                        : method.type
                       const minTopup = Math.max(
                         method.min_topup || 0,
                         getMinTopupAmount(topupInfo)
@@ -363,7 +376,7 @@ export function RechargeFormCard({
 
                       const button = (
                         <Button
-                          key={method.type}
+                          key={key}
                           variant='outline'
                           onClick={() => onPaymentMethodSelect(method)}
                           disabled={
@@ -379,11 +392,13 @@ export function RechargeFormCard({
                           }
                           className='min-h-14 min-w-0 justify-start gap-2 rounded-lg px-3 py-2 text-left'
                         >
-                          {paymentLoading === method.type ? (
+                          {paymentLoading === key ? (
                             <Loader2 className='h-4 w-4 animate-spin' />
                           ) : (
                             getPaymentIcon(
-                              method.type,
+                              method.pancakeMethod === 'wechat'
+                                ? 'wxpay'
+                                : (method.pancakeMethod ?? method.type),
                               'h-4 w-4',
                               method.icon,
                               method.name
@@ -403,7 +418,7 @@ export function RechargeFormCard({
                       )
 
                       return disabled ? (
-                        <TooltipProvider key={method.type}>
+                        <TooltipProvider key={key}>
                           <Tooltip>
                             <TooltipTrigger render={button} />
                             <TooltipContent>{disabledReason}</TooltipContent>

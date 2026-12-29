@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -21,11 +22,13 @@ import (
 )
 
 type WaffoPancakePayRequest struct {
-	Amount       int64  `json:"amount"`
-	Direction    string `json:"direction"`
-	Value        string `json:"value"`
-	Currency     string `json:"currency"`
-	Confirmation string `json:"confirmation"`
+	Amount         int64  `json:"amount"`
+	Direction      string `json:"direction"`
+	Value          string `json:"value"`
+	Currency       string `json:"currency"`
+	Confirmation   string `json:"confirmation"`
+	CheckoutMethod string `json:"checkout_method"`
+	BillingCountry string `json:"billing_country"`
 }
 
 func RequestWaffoPancakeAmount(c *gin.Context) {
@@ -41,7 +44,7 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		return
 	}
 	if cfg.Enabled && req.Direction == "currencies" {
-		currencies, err := service.PancakeProductCurrencies(c.Request.Context(), setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID)
+		currencies, err := cfg.WalletCurrencies(c.Request.Context(), false)
 		if err != nil {
 			paymentError(c, common.NewMessage("Failed to fetch the catalog"))
 			return
@@ -49,7 +52,7 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "success", "data": gin.H{"currencies": currencies, "country": pancakeCountry(c), "environment": cfg.Environment}})
 		return
 	}
-	q, confirmation, err := userPancakeQuote(c.Request.Context(), c.GetInt("id"), req, cfg)
+	q, confirmation, err := userPancakeQuote(c.Request.Context(), c.GetInt("id"), req, cfg, false)
 	if err != nil {
 		paymentError(c, err)
 		return
@@ -377,7 +380,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	q, confirmation, err := userPancakeQuote(c.Request.Context(), id, req, cfg)
+	q, confirmation, err := userPancakeQuote(c.Request.Context(), id, req, cfg, true)
 	if err != nil {
 		paymentError(c, err)
 		return
@@ -395,6 +398,29 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	if err != nil {
 		paymentError(c, common.NewMessage("Invalid top-up amount"))
 		return
+	}
+	if req.CheckoutMethod != "" || req.BillingCountry != "" {
+		eligible := (q.Currency == "CNY" || q.Currency == "USD") && req.BillingCountry == "CN"
+		switch req.CheckoutMethod {
+		case "wechat":
+			limit := int64(420)
+			if q.Currency == "CNY" {
+				limit = 3000
+			}
+			eligible = eligible && money.LessThanOrEqual(decimal.NewFromInt(limit))
+		case "alipay":
+			eligible = eligible && (q.Currency != "CNY" || money.LessThanOrEqual(decimal.NewFromInt(300000)))
+		default:
+			eligible = false
+		}
+		if !eligible {
+			paymentError(c, common.NewMessage("Invalid parameters"))
+			return
+		}
+	}
+	email := strings.TrimSpace(getWaffoPancakeBuyerEmail(user))
+	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email || len(email) > 64 {
+		email = ""
 	}
 	now := time.Now()
 	amount := normalizeWaffoPancakeTopUpAmount(req.Amount)
@@ -432,7 +458,8 @@ func RequestWaffoPancakePay(c *gin.Context) {
 			Amount:      q.Price,
 			TaxCategory: "saas",
 		},
-		BuyerEmail:              getWaffoPancakeBuyerEmail(user),
+		BuyerEmail:              email,
+		CheckoutMethod:          req.CheckoutMethod,
 		ExpiresInSeconds:        &expiresInSeconds,
 		OrderMerchantExternalID: tradeNo,
 	})
@@ -457,17 +484,25 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "success",
-		"data": gin.H{
-			"checkout_url":     session.CheckoutURL,
-			"session_id":       session.SessionID,
-			"expires_at":       time.Unix(topUp.ExpiresAt, 0).UTC().Format(time.RFC3339),
-			"order_id":         tradeNo,
-			"token":            session.Token,
-			"token_expires_at": session.TokenExpiresAt,
-		},
-	})
+	data := gin.H{
+		"session_id": session.SessionID,
+		"expires_at": time.Unix(topUp.ExpiresAt, 0).UTC().Format(time.RFC3339),
+		"order_id":   tradeNo,
+	}
+	if req.CheckoutMethod == "" {
+		// Keep the existing API contract for clients using the hosted checkout.
+		data["token"], data["token_expires_at"] = session.Token, session.TokenExpiresAt
+	} else if email != "" {
+		// Persist the session before handing the order to the payment provider.
+		session.CheckoutURL = session.PersonalCheckoutURL(c.Request.Context(), q.Environment, tradeNo)
+	}
+	if session.CheckoutURL == "" {
+		data["checkout_pending"] = true
+	} else {
+		data["checkout_url"] = session.CheckoutURL
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": data})
 }
 
 func WaffoPancakeWebhook(c *gin.Context) {

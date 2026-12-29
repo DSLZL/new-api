@@ -82,6 +82,7 @@ export type WaffoPancakePaymentResponse = ApiResponse<
   | PancakePreview
   | {
       checkout_url?: string
+      checkout_pending?: boolean
       session_id?: string
       expires_at?: number | string
       order_id?: string
@@ -123,7 +124,23 @@ export interface CreemPaymentRequest {
 /**
  * Payment method configuration
  */
+export type PancakeMethod = 'wechat' | 'alipay'
+
+export interface PancakeCheckout {
+  orderId: string
+  url?: string
+  expiresAt: number
+  method?: PancakeMethod
+}
+
+export interface PancakeCheckoutProps {
+  pancakeMethod?: PancakeMethod
+  onUseHosted: () => void
+  onCheckout: (checkout: PancakeCheckout) => void
+}
+
 export interface PaymentMethod {
+  pancakeMethod?: PancakeMethod
   /** Display name of payment method */
   name: string
   /** Payment method type identifier */
@@ -234,9 +251,10 @@ export interface WaffoPaymentRequest {
 /**
  * Waffo Pancake payment request parameters
  */
-export type WaffoPancakePaymentRequest =
+export type WaffoPancakePaymentRequest = (
   | { amount: number }
   | (PancakeInput & { confirmation: string })
+) & { checkout_method?: PancakeMethod; billing_country?: 'CN' }
 
 /**
  * Amount calculation request

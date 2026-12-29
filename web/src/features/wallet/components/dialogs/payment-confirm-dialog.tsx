@@ -30,14 +30,20 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatLocalCurrencyAmount, formatOrderAmount } from '@/lib/currency'
 
-import { DEFAULT_DISCOUNT_RATE } from '../../constants'
+import { DEFAULT_DISCOUNT_RATE, PAYMENT_TYPES } from '../../constants'
 import { formatCurrency, getPaymentIcon } from '../../lib'
-import type { PaymentMethod } from '../../types'
+import { supportsPancakeMethod } from '../../lib/pancake-currency'
+import type { PancakeCheckoutProps, PaymentMethod } from '../../types'
+import { PancakeBillingRegion } from '../pancake-billing-region'
 import { PancakeExchangeDialog } from './pancake-exchange-dialog'
 
-interface PaymentConfirmDialogProps {
+interface PaymentConfirmDialogProps extends Omit<
+  PancakeCheckoutProps,
+  'pancakeMethod'
+> {
   open: boolean
   exchangeUserId?: number
   targetInTokens?: boolean
@@ -53,6 +59,8 @@ interface PaymentConfirmDialogProps {
 }
 
 export function PaymentConfirmDialog({
+  onCheckout,
+  onUseHosted,
   open,
   exchangeUserId,
   targetInTokens,
@@ -66,10 +74,13 @@ export function PaymentConfirmDialog({
   discountRate = DEFAULT_DISCOUNT_RATE,
   usdExchangeRate = 1,
 }: PaymentConfirmDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   if (exchangeUserId !== undefined) {
     return open ? (
       <PancakeExchangeDialog
+        pancakeMethod={paymentMethod?.pancakeMethod}
+        onCheckout={onCheckout}
+        onUseHosted={onUseHosted}
         key={exchangeUserId}
         userId={exchangeUserId}
         targetInTokens={targetInTokens}
@@ -78,6 +89,12 @@ export function PaymentConfirmDialog({
       />
     ) : null
   }
+  const pancake = paymentMethod?.type === PAYMENT_TYPES.WAFFO_PANCAKE
+  const available = supportsPancakeMethod(
+    paymentMethod?.pancakeMethod,
+    'USD',
+    paymentAmount
+  )
   const hasDiscount = discountRate > 0 && discountRate < 1 && paymentAmount > 0
   const originalAmount = hasDiscount ? paymentAmount / discountRate : 0
   const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0
@@ -117,7 +134,13 @@ export function PaymentConfirmDialog({
             ) : (
               <div className='flex items-baseline gap-2'>
                 <span className='text-2xl font-semibold'>
-                  {formatCurrency(paymentAmount)}
+                  {pancake
+                    ? formatOrderAmount(
+                        paymentAmount.toFixed(2),
+                        'USD',
+                        toIntlLocale(i18n.resolvedLanguage || i18n.language)
+                      )
+                    : formatCurrency(paymentAmount)}
                 </span>
                 {hasDiscount && (
                   <span className='text-muted-foreground text-sm line-through'>
@@ -139,29 +162,44 @@ export function PaymentConfirmDialog({
             </div>
           )}
 
-          <div className='border-t pt-4'>
-            <div className='flex items-center justify-between'>
-              <span className='text-muted-foreground text-sm'>
-                {t('Payment Method')}
-              </span>
-              <div className='flex items-center gap-2'>
-                {getPaymentIcon(
-                  paymentMethod?.type,
-                  'h-4 w-4',
-                  paymentMethod?.icon,
-                  paymentMethod?.name
-                )}
-                <span className='font-medium'>{paymentMethod?.name}</span>
+          {paymentMethod?.pancakeMethod ? (
+            <PancakeBillingRegion
+              method={paymentMethod.pancakeMethod}
+              available={available}
+              processing={processing}
+              onUseHosted={onUseHosted}
+            />
+          ) : (
+            <div className='border-t pt-4'>
+              <div className='flex items-center justify-between'>
+                <span className='text-muted-foreground text-sm'>
+                  {t('Payment Method')}
+                </span>
+                <div className='flex items-center gap-2'>
+                  {getPaymentIcon(
+                    paymentMethod?.type,
+                    'h-4 w-4',
+                    paymentMethod?.icon,
+                    paymentMethod?.name
+                  )}
+                  <span className='font-medium'>{paymentMethod?.name}</span>
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
 
         <AlertDialogFooter className='grid grid-cols-2 gap-2 sm:flex'>
           <AlertDialogCancel disabled={processing}>
             {t('Cancel')}
           </AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm} disabled={processing}>
+          <AlertDialogAction
+            onClick={onConfirm}
+            disabled={
+              processing ||
+              (pancake && (calculating || !available || paymentAmount <= 0))
+            }
+          >
             {processing && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
             {t('Confirm Payment')}
           </AlertDialogAction>

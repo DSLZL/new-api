@@ -17,39 +17,36 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { requestWaffoPancakePayment, isApiSuccess } from '../api'
 import { getPaymentErrorTranslation } from '../lib'
-import type { PancakePreview, WaffoPancakePaymentRequest } from '../types'
+import type {
+  PancakeCheckout,
+  PancakeMethod,
+  PancakePreview,
+  WaffoPancakePaymentRequest,
+} from '../types'
 
-function getCheckoutUrl(data: unknown): string | null {
-  if (!data || typeof data !== 'object') {
-    return null
-  }
+const checkoutOrigins = new Set([
+  'https://pancake.waffo.ai',
+  'https://cashier.waffo.com',
+  'https://cashier-sandbox.waffo.com',
+])
 
-  if ('checkout_url' in data && typeof data.checkout_url === 'string') {
-    return data.checkout_url
-  }
-
-  return null
-}
-
-/**
- * Reject non-navigable schemes (e.g. javascript:, data:) and relative URLs.
- * Only http/https are allowed for backend-provided redirect targets.
- */
-function isSafeHttpCheckoutUrl(value: string): boolean {
-  const trimmed = value.trim()
-  if (!trimmed) {
-    return false
-  }
+function isSafeCheckoutUrl(value: string): boolean {
   try {
-    const u = new URL(trimmed)
-    return u.protocol === 'http:' || u.protocol === 'https:'
+    const u = new URL(value)
+    return (
+      u.protocol === 'https:' &&
+      !u.username &&
+      !u.password &&
+      u.origin !== window.location.origin &&
+      checkoutOrigins.has(u.origin)
+    )
   } catch {
     return false
   }
@@ -66,27 +63,31 @@ function getErrorMessage(message: string | undefined, data: unknown): string {
   )
 }
 
-/**
- * Hook for the Waffo Pancake hosted-checkout flow.
- *
- * Same-tab redirect (window.location.href) rather than window.open: the
- * user-gesture context is lost across the await, so popups get blocked.
- */
-export function useWaffoPancakePayment() {
+export function useWaffoPancakePayment(
+  onCheckout: (checkout: PancakeCheckout) => void,
+  method?: PancakeMethod
+) {
   const [processing, setProcessing] = useState(false)
+  const busy = useRef(false)
 
   const processWaffoPancakePayment = useCallback(
     async (
       request: number | WaffoPancakePaymentRequest,
       onChange?: (preview: PancakePreview) => void
     ) => {
+      if (busy.current) return false
+      busy.current = true
       setProcessing(true)
 
       try {
-        const response = await requestWaffoPancakePayment(
+        const input =
           typeof request === 'number'
             ? { amount: Math.floor(request) }
             : request
+        const response = await requestWaffoPancakePayment(
+          method
+            ? { ...input, checkout_method: method, billing_country: 'CN' }
+            : input
         )
         if (
           onChange &&
@@ -99,17 +100,29 @@ export function useWaffoPancakePayment() {
         }
 
         if (isApiSuccess(response)) {
-          const checkoutUrl = getCheckoutUrl(response.data)
-
-          if (checkoutUrl) {
-            if (!isSafeHttpCheckoutUrl(checkoutUrl)) {
-              toast.error(i18next.t('Invalid payment redirect URL'))
-              return false
+          const data = response.data
+          if (
+            data &&
+            typeof data === 'object' &&
+            'order_id' in data &&
+            data.order_id
+          ) {
+            const url = data.checkout_pending ? undefined : data.checkout_url
+            const expiresAt =
+              typeof data.expires_at === 'string'
+                ? Date.parse(data.expires_at)
+                : Number(data.expires_at) * 1000
+            if (
+              Number.isFinite(expiresAt) &&
+              expiresAt > Date.now() &&
+              (data.checkout_pending || (url && isSafeCheckoutUrl(url)))
+            ) {
+              onCheckout({ orderId: data.order_id, expiresAt, url, method })
+              return true
             }
-            toast.success(i18next.t('Redirecting to payment page...'))
-            window.location.href = checkoutUrl
-            return true
           }
+          toast.error(i18next.t('Invalid payment redirect URL'))
+          return false
         }
 
         handleServerError(response, undefined, {
@@ -122,10 +135,11 @@ export function useWaffoPancakePayment() {
         handleServerError(_error, i18next.t('Payment request failed'))
         return false
       } finally {
+        busy.current = false
         setProcessing(false)
       }
     },
-    []
+    [method, onCheckout]
   )
 
   return { processing, processWaffoPancakePayment }

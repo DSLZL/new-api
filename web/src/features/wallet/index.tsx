@@ -16,17 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
+import { pancakeCurrenciesQuery } from './api'
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
+import { PancakeCheckoutDialog } from './components/dialogs/pancake-checkout-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
@@ -49,6 +54,7 @@ import {
 } from './lib'
 import type {
   UserWalletData,
+  PancakeCheckout,
   PaymentMethod,
   PresetAmount,
   CreemProduct,
@@ -61,8 +67,28 @@ interface WalletProps {
 
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
-  const [user, setUser] = useState<UserWalletData | null>(null)
-  const [userLoading, setUserLoading] = useState(true)
+  const userId = useAuthStore((s) => s.auth.user?.id)
+  const {
+    data: user = null,
+    isLoading: userLoading,
+    refetch: fetchUser,
+  } = useQuery({
+    queryKey: ['wallet', 'self', userId],
+    queryFn: async (): Promise<UserWalletData | null> => {
+      const response = await getSelf()
+      return response.success ? response.data : null
+    },
+    gcTime: 0,
+  })
+
+  useEffect(() => {
+    if (!user || !Number.isFinite(user.quota)) return
+    const { auth } = useAuthStore.getState()
+    if (auth.user?.id === user.id && auth.user.quota !== user.quota) {
+      auth.setUser({ ...auth.user, quota: user.quota })
+    }
+  }, [user])
+
   const [topupAmount, setTopupAmount] = useState(0)
   const [selectedPreset, setSelectedPreset] = useState<number | null>(null)
   const [selectedPaymentMethod, setSelectedPaymentMethod] =
@@ -73,7 +99,9 @@ export function Wallet(props: WalletProps) {
   const [paymentLoading, setPaymentLoading] = useState<string | null>(null)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
-  const [billingDialogOpen, setBillingDialogOpen] = useState(false)
+  const [billingDialogOpen, setBillingDialogOpen] = useState(
+    !!props.initialShowHistory
+  )
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
@@ -83,6 +111,13 @@ export function Wallet(props: WalletProps) {
   const { status } = useStatus()
   const { currency } = useSystemConfig()
   const { topupInfo, presetAmounts, loading: topupLoading } = useTopupInfo()
+  const queryClient = useQueryClient()
+  const walletUserId = user?.id ?? userId ?? 0
+  useEffect(() => {
+    if (topupInfo?.waffo_pancake_exchange && walletUserId) {
+      void queryClient.prefetchQuery(pancakeCurrenciesQuery(walletUserId))
+    }
+  }, [queryClient, topupInfo?.waffo_pancake_exchange, walletUserId])
 
   // Calculate effective exchange rate - when display type is USD, use rate of 1
   const effectiveUsdExchangeRate = useMemo(() => {
@@ -106,32 +141,12 @@ export function Wallet(props: WalletProps) {
   const { redeeming, redeemCode } = useRedemption()
   const { processing: creemProcessing, processCreemPayment } = useCreemPayment()
   const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
+  const [checkout, setCheckout] = useState<PancakeCheckout>()
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
-    useWaffoPancakePayment()
-
-  // Fetch and refresh user data
-  const fetchUser = useCallback(async () => {
-    try {
-      setUserLoading(true)
-      const response = await getSelf()
-      if (response.success && response.data) {
-        setUser(response.data as UserWalletData)
-      }
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to fetch user data:', error)
-    } finally {
-      setUserLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchUser()
-  }, [fetchUser])
+    useWaffoPancakePayment(setCheckout, selectedPaymentMethod?.pancakeMethod)
 
   useEffect(() => {
     if (props.initialShowHistory) {
-      setBillingDialogOpen(true)
       window.history.replaceState({}, '', window.location.pathname)
     }
   }, [props.initialShowHistory])
@@ -180,7 +195,11 @@ export function Wallet(props: WalletProps) {
       setConfirmDialogOpen(true)
       return
     }
-    setPaymentLoading(method.type)
+    setPaymentLoading(
+      method.pancakeMethod
+        ? `${method.type}-${method.pancakeMethod}`
+        : method.type
+    )
 
     try {
       // Validate minimum topup
@@ -214,7 +233,9 @@ export function Wallet(props: WalletProps) {
 
     if (success) {
       setConfirmDialogOpen(false)
-      await fetchUser()
+      if (selectedPaymentMethod.type !== PAYMENT_TYPES.WAFFO_PANCAKE) {
+        await fetchUser()
+      }
     }
   }
 
@@ -346,7 +367,9 @@ export function Wallet(props: WalletProps) {
                 topupInfo={topupInfo}
                 onAvailabilityChange={handleSubscriptionAvailabilityChange}
                 userQuota={user?.quota}
-                onPurchaseSuccess={fetchUser}
+                onPurchaseSuccess={async () => {
+                  await fetchUser()
+                }}
               />
             </div>
 
@@ -364,6 +387,13 @@ export function Wallet(props: WalletProps) {
       </SectionPageLayout>
 
       <PaymentConfirmDialog
+        onCheckout={setCheckout}
+        onUseHosted={() =>
+          setSelectedPaymentMethod({
+            type: PAYMENT_TYPES.WAFFO_PANCAKE,
+            name: t('Other payment methods'),
+          })
+        }
         open={confirmDialogOpen}
         onOpenChange={setConfirmDialogOpen}
         onConfirm={handlePaymentConfirm}
@@ -374,7 +404,7 @@ export function Wallet(props: WalletProps) {
         exchangeUserId={
           topupInfo?.waffo_pancake_exchange &&
           selectedPaymentMethod?.type === PAYMENT_TYPES.WAFFO_PANCAKE
-            ? (user?.id ?? 0)
+            ? walletUserId
             : undefined
         }
         calculating={calculating}
@@ -382,6 +412,19 @@ export function Wallet(props: WalletProps) {
         discountRate={getDiscountRate()}
         usdExchangeRate={effectiveUsdExchangeRate}
       />
+
+      {checkout && (
+        <PancakeCheckoutDialog
+          key={checkout.orderId}
+          checkout={checkout}
+          onClose={() => setCheckout(undefined)}
+          onPaid={() => {
+            setCheckout(undefined)
+            toast.success(t('Order completed successfully'))
+            void fetchUser()
+          }}
+        />
+      )}
 
       <TransferDialog
         open={transferDialogOpen}

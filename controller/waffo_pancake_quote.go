@@ -159,14 +159,14 @@ func pancakeQuote(req WaffoPancakePayRequest, group string, cfg service.PancakeE
 	return q, nil
 }
 
-func userPancakeQuote(ctx context.Context, id int, req WaffoPancakePayRequest, cfg service.PancakeExchangeSettings) (*model.PancakeQuote, string, error) {
+func userPancakeQuote(ctx context.Context, id int, req WaffoPancakePayRequest, cfg service.PancakeExchangeSettings, checkout bool) (*model.PancakeQuote, string, error) {
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		return nil, "", common.NewMessage("Failed to get the user group")
 	}
 	var rate service.PancakeRate
 	if cfg.Enabled {
-		cc, err := service.PancakeProductCurrencies(ctx, setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID)
+		cc, err := cfg.WalletCurrencies(ctx, checkout)
 		if err != nil || !slices.Contains(cc, req.Currency) {
 			return nil, "", common.NewMessage("This currency is unavailable for the selected product.")
 		}

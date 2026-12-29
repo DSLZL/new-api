@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -38,6 +39,49 @@ beforeEach(async () => {
     resources: { en, zh },
     interpolation: { escapeValue: false },
   })
+})
+
+it('offers both Chinese wallets and the full Pancake checkout without routing them to ePay', async () => {
+  const user = userEvent.setup()
+  const select = vi.fn()
+  render(
+    <I18nextProvider i18n={i18n}>
+      <RechargeFormCard
+        topupInfo={{
+          enable_online_topup: false,
+          enable_stripe_topup: false,
+          enable_waffo_pancake_topup: true,
+          pay_methods: [{ type: 'waffo_pancake', name: 'Pancake' }],
+          min_topup: 1,
+          stripe_min_topup: 1,
+          amount_options: [],
+          discount: {},
+        }}
+        enableWaffoPancakeTopup
+        presetAmounts={[]}
+        selectedPreset={null}
+        topupAmount={10}
+        paymentAmount={10}
+        calculating={false}
+        paymentLoading={null}
+        redemptionCode=''
+        redeeming={false}
+        onSelectPreset={vi.fn()}
+        onTopupAmountChange={vi.fn()}
+        onPaymentMethodSelect={select}
+        onRedemptionCodeChange={vi.fn()}
+        onRedeem={vi.fn()}
+      />
+    </I18nextProvider>
+  )
+  await user.click(screen.getByRole('button', { name: '微信支付' }))
+  await user.click(screen.getByRole('button', { name: '支付宝' }))
+  await user.click(screen.getByRole('button', { name: '其他支付方式' }))
+  expect(select.mock.calls.map(([m]) => [m.type, m.pancakeMethod])).toEqual([
+    ['waffo_pancake', 'wechat'],
+    ['waffo_pancake', 'alipay'],
+    ['waffo_pancake', undefined],
+  ])
 })
 
 it('translates billing history statuses and updates them when the language changes', async () => {

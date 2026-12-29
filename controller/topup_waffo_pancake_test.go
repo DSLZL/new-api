@@ -91,21 +91,35 @@ func TestPancakeSettingsAndCatalog(t *testing.T) {
 	assert.NotContains(t, recorder.Body.String(), "wise-fixture")
 	assert.NotContains(t, recorder.Body.String(), "WaffoPancakeWiseToken")
 	assert.Contains(t, recorder.Body.String(), "WaffoPancakeExchange")
-	_, err = service.PancakeProductCurrencies(t.Context(), store, product)
+	_, err = s.WalletCurrencies(t.Context(), false)
 	require.Error(t, err)
 	body = fmt.Sprintf(`{"data":{"stores":[{"id":%q,"status":"active","onetimeProducts":[{"id":%q,"status":"active","prices":[{"currency":"CNY"},{"currency":"JPY"},{"currency":"GBP"},{"currency":"HKD"},{"currency":"USD"},{"currency":"EUR"},{"currency":"XXX"}]}]}]}}`, store, product)
-	currencies, err := service.PancakeProductCurrencies(t.Context(), store, product)
+	currencies, err := s.WalletCurrencies(t.Context(), false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"CNY", "EUR", "GBP", "HKD", "JPY", "USD"}, currencies)
-	_, err = service.PancakeProductCurrencies(t.Context(), store, "changed")
+	setting.WaffoPancakeProductID = "changed"
+	_, err = s.WalletCurrencies(t.Context(), false)
 	require.Error(t, err)
-	_, err = service.PancakeProductCurrencies(t.Context(), "changed", product)
+	setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = product, "changed"
+	_, err = s.WalletCurrencies(t.Context(), false)
 	require.Error(t, err)
+	setting.WaffoPancakeStoreID = store
 	body = strings.ReplaceAll(body, "active", "archived")
 	_, err = service.PancakeProductCurrencies(t.Context(), store, product)
+	require.Error(t, err, "explicit catalog lookups must not use a cached preview")
+	s.Environment = "test"
+	_, err = s.WalletCurrencies(t.Context(), false)
+	require.Error(t, err, "a test merchant cannot reuse a production preview")
+	s.Environment = "prod"
+	privateKey := setting.WaffoPancakePrivateKey
+	setting.WaffoPancakePrivateKey, _ = newEpayRSAKeyPairForTest(t)
+	_, err = s.WalletCurrencies(t.Context(), false)
+	require.Error(t, err, "rotating the key must invalidate the preview")
+	setting.WaffoPancakePrivateKey = privateKey
+	_, err = s.WalletCurrencies(t.Context(), true)
 	require.Error(t, err)
 	body = `{"errors":[{"message":"catalog unavailable"}]}`
-	_, err = service.PancakeProductCurrencies(t.Context(), store, product)
+	_, err = s.WalletCurrencies(t.Context(), false)
 	require.Error(t, err)
 }
 
@@ -167,7 +181,7 @@ func TestPancakeWalletCheckout(t *testing.T) {
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
 	common.OptionMap = map[string]string{"WaffoPancakeExchange": `{"enabled":true,"environment":"prod"}`}
 	expires := time.Now().Add(25 * time.Minute).UTC().Truncate(time.Second)
-	var calls int
+	var calls, catalogCalls int
 	var reject, timeout, multi, lookupFailed bool
 	var lookup string
 	var beforeReply func()
@@ -182,6 +196,7 @@ func TestPancakeWalletCheckout(t *testing.T) {
 				}
 				return pancakeTestResponse(200, lookup), nil
 			}
+			catalogCalls++
 			prices := `{"currency":"CNY"}`
 			if multi {
 				prices += `,{"currency":"USD"}`
@@ -238,10 +253,17 @@ func TestPancakeWalletCheckout(t *testing.T) {
 			Quote        model.PancakeQuote
 		}
 	}
+	require.Contains(t, invoke(WaffoPancakePayRequest{Direction: "currencies"}, RequestWaffoPancakeAmount), `["CNY"]`)
+	otherAmount := req
+	otherAmount.Value = "12.34"
+	require.Contains(t, invoke(otherAmount, RequestWaffoPancakeAmount), `"price":"12.34"`)
 	body := invoke(req, RequestWaffoPancakeAmount)
 	require.NoError(t, common.UnmarshalJsonStr(body, &preview))
 	require.NotEmpty(t, preview.Data.Confirmation, body)
+	assert.Equal(t, "10.01", preview.Data.Quote.Price)
+	assert.Equal(t, 1, catalogCalls, "changing the amount must reuse the wallet currency list")
 	assert.Contains(t, invoke(req, RequestWaffoPancakePay), "Payment quote changed")
+	assert.Equal(t, 2, catalogCalls, "checkout must revalidate the current product")
 	req.Confirmation = preview.Data.Confirmation
 	setting.WaffoPancakeUnitPrice = 2
 	assert.Contains(t, invoke(req, RequestWaffoPancakePay), "Payment quote changed")
@@ -249,6 +271,7 @@ func TestPancakeWalletCheckout(t *testing.T) {
 	assert.Zero(t, calls)
 	require.Contains(t, invoke(req, RequestWaffoPancakePay), "checkout.invalid")
 	assert.Equal(t, 1, calls)
+	assert.Equal(t, 4, catalogCalls, "every checkout attempt must use a live catalog")
 	var order model.TopUp
 	require.NoError(t, db.First(&order).Error)
 	require.NotNil(t, order.Pancake)
@@ -411,6 +434,102 @@ func TestPancakeWalletCheckout(t *testing.T) {
 		require.NoError(t, db.First(&user, user.Id).Error)
 		assert.Equal(t, 15014000, user.Quota)
 	}
+}
+
+func TestPancakeWalletDirectCheckout(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
+	user := model.User{Id: 9837, Username: "buyer", Email: "buyer@example.com", Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	confirmPaymentComplianceForTest(t)
+	options, unitPrice := common.OptionMap, setting.WaffoPancakeUnitPrice
+	display := operation_setting.GetGeneralSetting().QuotaDisplayType
+	t.Cleanup(func() {
+		common.OptionMap, setting.WaffoPancakeUnitPrice = options, unitPrice
+		operation_setting.GetGeneralSetting().QuotaDisplayType = display
+	})
+	common.OptionMap = map[string]string{"WaffoPancakeExchange": `{"enabled":false,"environment":"test"}`}
+	setting.WaffoPancakeUnitPrice = 1
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+	var method string
+	var checkoutErr string
+	submissions := 0
+	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		var payload struct {
+			BuyerIdentity, BuyerEmail, CheckoutSessionID, Language string
+			IncludePaymentMethods                                  []string
+			BillingDetail                                          *struct {
+				Country    string
+				IsBusiness *bool
+			}
+		}
+		if err := common.DecodeJson(req.Body, &payload); err != nil {
+			return nil, err
+		}
+		switch req.URL.Path {
+		case "/v1/actions/auth/issue-session-token":
+			assert.Equal(t, service.WaffoPancakeBuyerIdentityFromUserID(user.Id), payload.BuyerIdentity)
+			return pancakeTestResponse(200, `{"data":{"token":"buyer-fixture","expiresAt":"2099-01-01T00:00:00Z"}}`), nil
+		case "/v1/actions/checkout/create-session":
+			assert.Equal(t, user.Email, payload.BuyerEmail)
+			assert.Equal(t, []string{method}, payload.IncludePaymentMethods)
+			return pancakeTestResponse(200, `{"data":{"sessionId":"cs_local","checkoutUrl":"https://pancake.waffo.ai/checkout/test","expiresAt":"2099-01-01T00:00:00Z"}}`), nil
+		case "/v1/actions/onetime-order/create-order":
+			submissions++
+			assert.Equal(t, "api.waffo.ai", req.URL.Host)
+			assert.Equal(t, "Bearer buyer-fixture", req.Header.Get("Authorization"))
+			assert.Empty(t, req.Header.Get("X-Merchant-Id"))
+			assert.Equal(t, "test", req.Header.Get("X-Environment"))
+			assert.NotEmpty(t, req.Header.Get("X-Idempotency-Key"))
+			assert.Equal(t, "cs_local", payload.CheckoutSessionID)
+			assert.Equal(t, "zh-Hans", payload.Language)
+			require.NotNil(t, payload.BillingDetail)
+			assert.Equal(t, "CN", payload.BillingDetail.Country)
+			require.NotNil(t, payload.BillingDetail.IsBusiness)
+			assert.False(t, *payload.BillingDetail.IsBusiness)
+			switch checkoutErr {
+			case "fields":
+				return pancakeTestResponse(400, `{"errors":[{"message":"Invalid input"}]}`), nil
+			case "timeout":
+				return nil, context.DeadlineExceeded
+			case "untrusted":
+				return pancakeTestResponse(200, `{"data":{"checkoutUrl":"https://cashier-sandbox.waffo.com.example.com"}}`), nil
+			}
+			return pancakeTestResponse(200, `{"data":{"checkoutUrl":"https://cashier-sandbox.waffo.com/pay","nextCheckoutUrl":"https://pancake.waffo.ai/next"}}`), nil
+		}
+		return nil, fmt.Errorf("unexpected checkout endpoint %s", req.URL.Path)
+	})
+	pay := func(country string) string {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", user.Id)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":10,"checkout_method":%q,"billing_country":%q,"email":"wrong@example.com","buyer_identity":"wrong"}`, method, country)))
+		RequestWaffoPancakePay(c)
+		return rec.Body.String()
+	}
+	for _, method = range []string{"wechat", "alipay"} {
+		body := pay("CN")
+		assert.Contains(t, body, "https://cashier-sandbox.waffo.com/pay")
+		assert.NotContains(t, body, "buyer-fixture")
+	}
+	assert.NotContains(t, pay(""), "order_id")
+	assert.NotContains(t, pay("US"), "order_id")
+	method = "card"
+	assert.NotContains(t, pay("CN"), "order_id")
+	method = "wechat"
+	checkoutErr = "fields"
+	assert.Contains(t, pay("CN"), "https://pancake.waffo.ai/checkout/test#token=buyer-fixture")
+	for _, checkoutErr = range []string{"timeout", "untrusted"} {
+		body := pay("CN")
+		assert.Contains(t, body, `"checkout_pending":true`)
+		assert.Contains(t, body, "order_id")
+		assert.NotContains(t, body, "checkout_url")
+		assert.NotContains(t, body, "buyer-fixture")
+	}
+	require.NoError(t, db.Model(&user).Update("email", "").Error)
+	user.Email = ""
+	assert.Contains(t, pay("CN"), "https://pancake.waffo.ai/checkout/test#token=buyer-fixture")
+	assert.Equal(t, 5, submissions)
 }
 
 func setupPancakeCheckout(t *testing.T, handler pancakeTestTransport) {

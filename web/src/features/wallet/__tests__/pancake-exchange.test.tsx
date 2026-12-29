@@ -16,9 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
+import type { ReactElement } from 'react'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -51,6 +53,12 @@ const quote: PancakeQuote = {
 const preview = { quote, confirmation: 'original' }
 const success = (data: unknown) => ({ data: { message: 'success', data } })
 
+function renderExchange(dialog: ReactElement, client = new QueryClient()) {
+  return render(
+    <QueryClientProvider client={client}>{dialog}</QueryClientProvider>
+  )
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
@@ -71,11 +79,171 @@ it('prefers a valid account choice, then the trusted country, explicit browser r
   expect(preferredPancakeCurrency(['CNY'], 'US', ['ja-JP'], 11)).toBe('CNY')
 })
 
+it('reuses a recent currency list only for the same account and always requests a new quote', async () => {
+  const client = new QueryClient()
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    if ((body as { direction: string }).direction === 'currencies') {
+      return success({ currencies: ['USD'], country: 'US' })
+    }
+    return success(preview)
+  })
+  for (const userId of [11, 11, 12]) {
+    const view = renderExchange(
+      <PancakeExchangeDialog
+        userId={userId}
+        initialAmount={10}
+        onUseHosted={vi.fn()}
+        onCheckout={vi.fn()}
+        onOpenChange={vi.fn()}
+      />,
+      client
+    )
+    expect(await screen.findByText('10.008')).toBeVisible()
+    view.unmount()
+  }
+  expect(
+    post.mock.calls.map(([, body]) => (body as { direction: string }).direction)
+  ).toEqual(['currencies', 'target', 'target', 'currencies', 'target'])
+})
+
+it('quotes the initial value immediately but coalesces edits and never confirms the previous amount', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce(success({ currencies: ['USD'], country: 'US' }))
+    .mockResolvedValueOnce(success(preview))
+    .mockResolvedValueOnce(
+      success({ quote: { ...quote, credit: '12.00' }, confirmation: 'updated' })
+    )
+  renderExchange(
+    <PancakeExchangeDialog
+      userId={11}
+      initialAmount={10}
+      onUseHosted={vi.fn()}
+      onCheckout={vi.fn()}
+      onOpenChange={vi.fn()}
+    />
+  )
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  const confirm = screen.getByRole('button', { name: 'Confirm Payment' })
+  expect(confirm).toBeEnabled()
+  expect(screen.getByText('10.008')).toBeVisible()
+  const amount = screen.getByLabelText('Wallet credit')
+  fireEvent.change(amount, { target: { value: '1' } })
+  fireEvent.change(amount, { target: { value: '12' } })
+  expect(confirm).toBeDisabled()
+  expect(screen.queryByText('10.008')).toBeNull()
+  expect(post).toHaveBeenCalledTimes(2)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(350)
+  })
+  expect(post).toHaveBeenCalledTimes(3)
+  expect(post.mock.calls[2][1]).toEqual({
+    direction: 'target',
+    value: '12',
+    currency: 'USD',
+  })
+  expect(screen.getByText('12.00')).toBeVisible()
+})
+
+it('confirms the personal billing region before submitting a wallet checkout with the current quote', async () => {
+  const user = userEvent.setup()
+  const onCheckout = vi.fn()
+  const other = vi.fn()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce(success({ currencies: ['USD'], country: 'US' }))
+    .mockResolvedValueOnce(success(preview))
+    .mockResolvedValueOnce(
+      success({
+        order_id: 'trade-1',
+        checkout_url: 'https://cashier.waffo.com/pay',
+        expires_at: '2099-01-01T00:00:00Z',
+      })
+    )
+  renderExchange(
+    <PancakeExchangeDialog
+      userId={11}
+      initialAmount={10}
+      pancakeMethod='alipay'
+      onUseHosted={other}
+      onCheckout={onCheckout}
+      onOpenChange={vi.fn()}
+    />
+  )
+  expect(
+    await screen.findByText('Personal billing · Mainland China')
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Other region or business' })
+  ).toBeEnabled()
+  await screen.findByText('10.008')
+  await user.click(screen.getByRole('button', { name: 'Confirm Payment' }))
+  expect(post.mock.calls[2][1]).toEqual({
+    direction: 'target',
+    value: '10',
+    currency: 'USD',
+    confirmation: 'original',
+    checkout_method: 'alipay',
+    billing_country: 'CN',
+  })
+  expect(onCheckout).toHaveBeenCalledWith(
+    expect.objectContaining({
+      orderId: 'trade-1',
+      url: 'https://cashier.waffo.com/pay',
+      method: 'alipay',
+    })
+  )
+})
+
+it.each([
+  ['EUR', '10.00', 'alipay'],
+  ['USD', '420.01', 'wechat'],
+  ['CNY', '3000.01', 'wechat'],
+] as const)(
+  'blocks direct checkout for an unsupported %s %s quote via %s',
+  async (currency, price, method) => {
+    const user = userEvent.setup()
+    const other = vi.fn()
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce(success({ currencies: [currency], country: '' }))
+      .mockResolvedValueOnce(
+        success({ ...preview, quote: { ...quote, currency, price } })
+      )
+    renderExchange(
+      <PancakeExchangeDialog
+        initialAmount={10}
+        userId={11}
+        pancakeMethod={method}
+        onCheckout={vi.fn()}
+        onUseHosted={other}
+        onOpenChange={vi.fn()}
+      />
+    )
+    await screen.findByText('10.008')
+    expect(
+      screen.getByRole('button', { name: 'Confirm Payment' })
+    ).toBeDisabled()
+    await user.click(
+      screen.getByRole('button', { name: 'Other payment methods' })
+    )
+    expect(other).toHaveBeenCalledOnce()
+    expect(post).toHaveBeenCalledTimes(2)
+  }
+)
+
 it('ignores a late quote, preserves decimal input and asks again when the price changes', async () => {
   const user = userEvent.setup()
   let finishEarlier!: (value: ReturnType<typeof success>) => void
   const pending = new Promise<ReturnType<typeof success>>((resolve) => {
     finishEarlier = resolve
+  })
+  let finishCurrency!: (value: ReturnType<typeof success>) => void
+  const nextCurrency = new Promise<ReturnType<typeof success>>((resolve) => {
+    finishCurrency = resolve
   })
   const post = vi
     .spyOn(api, 'post')
@@ -91,10 +259,12 @@ it('ignores a late quote, preserves decimal input and asks again when the price 
         data: { quote: { ...quote, credit: '9.999' }, confirmation: 'changed' },
       },
     })
-    .mockResolvedValueOnce(success(preview))
-  render(
+    .mockReturnValueOnce(nextCurrency)
+  renderExchange(
     <PancakeExchangeDialog
       initialAmount={8}
+      onCheckout={vi.fn()}
+      onUseHosted={vi.fn()}
       userId={11}
       onOpenChange={vi.fn()}
     />
@@ -136,6 +306,21 @@ it('ignores a late quote, preserves decimal input and asks again when the price 
   expect(confirm).toBeDisabled()
   expect(localStorage.getItem('pancake.currency.11')).toBe('CNY')
   expect(screen.queryByText('9.999')).toBeNull()
+  expect(post.mock.calls[4][1]).toEqual({
+    direction: 'pay',
+    value: '1.39',
+    currency: 'CNY',
+  })
+  await act(async () =>
+    finishCurrency(
+      success({
+        quote: { ...quote, currency: 'CNY', credit: '1.39' },
+        confirmation: 'next',
+      })
+    )
+  )
+  expect(confirm).toBeEnabled()
+  expect(screen.getByText(/CNY\s*1\.39/)).toBeVisible()
 })
 
 it('uses the original quota for token display and clears the confirmation after a failed checkout', async () => {
@@ -149,9 +334,11 @@ it('uses the original quota for token display and clears the confirmation after 
     .mockResolvedValueOnce({
       data: { message: 'error', data: 'Failed to start payment' },
     })
-  render(
+  renderExchange(
     <PancakeExchangeDialog
       initialAmount={5004000}
+      onCheckout={vi.fn()}
+      onUseHosted={vi.fn()}
       userId={11}
       targetInTokens
       onOpenChange={vi.fn()}
@@ -173,11 +360,17 @@ it('uses the original quota for token display and clears the confirmation after 
   expect(post).toHaveBeenCalledTimes(5)
 })
 
-it('does not offer payment when the currency catalog fails', async () => {
-  vi.spyOn(api, 'post').mockRejectedValue(new Error('offline'))
-  render(
+it('keeps payment disabled on catalog failure and fetches fresh currencies on retry', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post')
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(success({ currencies: ['USD'], country: 'US' }))
+    .mockResolvedValueOnce(success(preview))
+  renderExchange(
     <PancakeExchangeDialog
       initialAmount={10}
+      onCheckout={vi.fn()}
+      onUseHosted={vi.fn()}
       userId={11}
       onOpenChange={vi.fn()}
     />
@@ -186,6 +379,9 @@ it('does not offer payment when the currency catalog fails', async () => {
     'Failed to fetch the catalog'
   )
   expect(screen.getByRole('button', { name: 'Confirm Payment' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('10.008')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Confirm Payment' })).toBeEnabled()
 })
 
 it('formats the order currency independently of the site rate and follows locale changes', async () => {
