@@ -45,6 +45,7 @@ import {
   useRedemption,
   useCreemPayment,
   useWaffoPayment,
+  usePancakeCheckout,
   useWaffoPancakePayment,
 } from './hooks'
 import {
@@ -54,7 +55,6 @@ import {
 } from './lib'
 import type {
   UserWalletData,
-  PancakeCheckout,
   PaymentMethod,
   PresetAmount,
   CreemProduct,
@@ -141,9 +141,10 @@ export function Wallet(props: WalletProps) {
   const { redeeming, redeemCode } = useRedemption()
   const { processing: creemProcessing, processCreemPayment } = useCreemPayment()
   const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
-  const [checkout, setCheckout] = useState<PancakeCheckout>()
+  const { checkout, onCheckout, closeCheckout, sameTab } =
+    usePancakeCheckout(walletUserId)
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
-    useWaffoPancakePayment(setCheckout, selectedPaymentMethod?.pancakeMethod)
+    useWaffoPancakePayment(onCheckout, selectedPaymentMethod?.pancakeMethod)
 
   useEffect(() => {
     if (props.initialShowHistory) {
@@ -317,6 +318,19 @@ export function Wallet(props: WalletProps) {
         <SectionPageLayout.Content>
           <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
             <WalletStatsCard user={user} loading={userLoading} />
+            {checkout && (
+              <PancakeCheckoutDialog
+                key={checkout.orderId}
+                checkout={checkout}
+                inline={sameTab}
+                onClose={closeCheckout}
+                onPaid={() => {
+                  closeCheckout()
+                  toast.success(t('Order completed successfully'))
+                  void fetchUser()
+                }}
+              />
+            )}
 
             <div
               className={
@@ -387,7 +401,7 @@ export function Wallet(props: WalletProps) {
       </SectionPageLayout>
 
       <PaymentConfirmDialog
-        onCheckout={setCheckout}
+        onCheckout={onCheckout}
         onUseHosted={() =>
           setSelectedPaymentMethod({
             type: PAYMENT_TYPES.WAFFO_PANCAKE,
@@ -412,19 +426,6 @@ export function Wallet(props: WalletProps) {
         discountRate={getDiscountRate()}
         usdExchangeRate={effectiveUsdExchangeRate}
       />
-
-      {checkout && (
-        <PancakeCheckoutDialog
-          key={checkout.orderId}
-          checkout={checkout}
-          onClose={() => setCheckout(undefined)}
-          onPaid={() => {
-            setCheckout(undefined)
-            toast.success(t('Order completed successfully'))
-            void fetchUser()
-          }}
-        />
-      )}
 
       <TransferDialog
         open={transferDialogOpen}

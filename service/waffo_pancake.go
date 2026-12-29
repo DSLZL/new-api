@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	pancake "github.com/waffo-com/waffo-pancake-sdk-go"
@@ -35,6 +36,7 @@ type WaffoPancakeCreateSessionParams struct {
 	PriceSnapshot           *WaffoPancakePriceSnapshot
 	BuyerEmail              string
 	CheckoutMethod          string
+	SuccessURL              string
 	ExpiresInSeconds        *int
 	OrderMerchantExternalID string
 }
@@ -49,6 +51,8 @@ type WaffoPancakeCheckoutSession struct {
 	OrderID        string
 	Token          string
 	TokenExpiresAt string
+	buyerEmail     *string
+	billingDetail  *pancake.BillingDetail
 }
 
 // WaffoPancakeWebhookEvent mirrors the SDK's WebhookEvent shape using plain
@@ -155,8 +159,14 @@ func CreateWaffoPancakeCheckoutSession(ctx context.Context, params *WaffoPancake
 		}
 	}
 
+	// Pancake's payment page rejects relative and HTTP return URLs.
+	if u, err := url.Parse(params.SuccessURL); err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil {
+		sdkParams.SuccessURL = &params.SuccessURL
+	}
 	if params.CheckoutMethod != "" {
 		sdkParams.IncludePaymentMethods = []pancake.PaymentMethod{pancake.PaymentMethod(params.CheckoutMethod)}
+		// The wallet requires confirmation of mainland personal billing for these methods.
+		sdkParams.BillingDetail = &pancake.BillingDetail{Country: "CN", IsBusiness: false}
 	}
 	session, err := client.Checkout.Authenticated.Create(ctx, sdkParams)
 	if err != nil {
@@ -175,12 +185,17 @@ func CreateWaffoPancakeCheckoutSession(ctx context.Context, params *WaffoPancake
 		ExpiresAt:      session.ExpiresAt,
 		Token:          session.Token,
 		TokenExpiresAt: session.TokenExpiresAt,
+		buyerEmail:     sdkParams.BuyerEmail,
+		billingDetail:  sdkParams.BillingDetail,
 	}, nil
 }
 
 // PersonalCheckoutURL submits the confirmed mainland China billing details with
 // the buyer's own session. An empty URL means the order may already exist.
 func (s *WaffoPancakeCheckoutSession) PersonalCheckoutURL(ctx context.Context, environment, tradeNo string) string {
+	if s.buyerEmail == nil || s.billingDetail == nil {
+		return s.CheckoutURL
+	}
 	expires, err := time.Parse(time.RFC3339, s.TokenExpiresAt)
 	if err != nil || !expires.After(time.Now()) || s.Token == "" || (environment != "prod" && environment != "test") {
 		return s.CheckoutURL
@@ -189,7 +204,9 @@ func (s *WaffoPancakeCheckoutSession) PersonalCheckoutURL(ctx context.Context, e
 	body, err := common.Marshal(map[string]any{
 		"checkoutSessionId": s.SessionID,
 		"language":          "zh-Hans",
-		"billingDetail":     pancake.BillingDetail{Country: "CN", IsBusiness: false},
+		"userTerminal":      "web",
+		"buyerEmail":        s.buyerEmail,
+		"billingDetail":     s.billingDetail,
 	})
 	if err != nil {
 		return s.CheckoutURL
@@ -215,6 +232,7 @@ func (s *WaffoPancakeCheckoutSession) PersonalCheckoutURL(ctx context.Context, e
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound, http.StatusForbidden, http.StatusUnauthorized:
+		logger.LogWarn(ctx, common.LogText("Waffo Pancake direct checkout declined trade_no=%s status=%d", tradeNo, res.StatusCode))
 		return s.CheckoutURL
 	}
 	var result struct {

@@ -28,6 +28,7 @@ import {
 import { Dialog } from '@/components/dialog'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 
 import { getUserBillingHistory, isApiSuccess } from '../../api'
@@ -38,6 +39,7 @@ import type { PancakeCheckout } from '../../types'
 
 interface Props {
   checkout: PancakeCheckout
+  inline?: boolean
   onClose: () => void
   onPaid: () => void
 }
@@ -92,6 +94,49 @@ export function PancakeCheckoutDialog(props: Props) {
   let title = 'Waffo Pancake'
   if (method === 'wechat') title = t('WeChat Pay')
   if (method === 'alipay') title = t('Alipay')
+  const refresh = (
+    <Button
+      size='sm'
+      variant='ghost'
+      onClick={() => void order.refetch()}
+      disabled={order.isFetching}
+    >
+      <RefreshCw className='size-4' />
+      {t('Refresh')}
+    </Button>
+  )
+  const statusBadge = (
+    <StatusBadge
+      label={t(badge.label)}
+      variant={badge.variant}
+      showDot
+      copyable={false}
+    />
+  )
+  const checking =
+    status === 'pending' && t('Checking this order. Please do not pay again.')
+  if (props.inline && !url) {
+    if (status === 'success') return null
+    return (
+      <Alert role='status' className='gap-2'>
+        <AlertTitle className='flex flex-wrap items-center gap-2'>
+          {title}
+          {statusBadge}
+        </AlertTitle>
+        {(checking || order.isError) && (
+          <AlertDescription>
+            {order.isError ? t('Failed to load billing history') : checking}
+          </AlertDescription>
+        )}
+        <div className='flex items-center justify-between'>
+          {refresh}
+          <Button size='sm' variant='ghost' onClick={props.onClose}>
+            {t('Close')}
+          </Button>
+        </div>
+      </Alert>
+    )
+  }
   return (
     <Dialog
       open
@@ -120,15 +165,7 @@ export function PancakeCheckoutDialog(props: Props) {
       footerClassName='flex-row items-center justify-between sm:justify-between sm:py-4'
       footer={
         <>
-          <Button
-            size='sm'
-            variant='ghost'
-            onClick={() => void order.refetch()}
-            disabled={order.isFetching}
-          >
-            <RefreshCw className='size-4' />
-            {t('Refresh')}
-          </Button>
+          {refresh}
           {frameUrl && (
             <Button
               size='sm'
@@ -167,16 +204,9 @@ export function PancakeCheckoutDialog(props: Props) {
           role='status'
           className='flex flex-col items-center gap-3 py-8 text-center'
         >
-          <StatusBadge
-            label={t(badge.label)}
-            variant={badge.variant}
-            showDot
-            copyable={false}
-          />
-          {status === 'pending' && (
-            <p className='text-muted-foreground text-sm'>
-              {t('Checking this order. Please do not pay again.')}
-            </p>
+          {statusBadge}
+          {checking && (
+            <p className='text-muted-foreground text-sm'>{checking}</p>
           )}
         </div>
       )}

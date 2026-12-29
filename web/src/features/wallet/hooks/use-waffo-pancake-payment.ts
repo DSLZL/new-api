@@ -17,9 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 
+import { useIsMobile } from '@/hooks/use-mobile'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { requestWaffoPancakePayment, isApiSuccess } from '../api'
@@ -61,6 +62,69 @@ function getErrorMessage(message: string | undefined, data: unknown): string {
     (message && message !== 'success' ? message : undefined) ||
     i18next.t('Payment request failed')
   )
+}
+
+export function usePancakeCheckout(userId: number) {
+  const isMobile = useIsMobile()
+  const sameTab =
+    isMobile || window.matchMedia('(hover: none) and (pointer: coarse)').matches
+  const [checkout, setCheckout] = useState<PancakeCheckout>()
+  const key = `wallet:pancake:${userId}`
+
+  useEffect(() => {
+    function resume(event?: PageTransitionEvent) {
+      if (event && !event.persisted) return
+      let pending: PancakeCheckout | undefined
+      try {
+        const raw = sessionStorage.getItem(key)
+        if (raw) {
+          const { orderId, expiresAt } = JSON.parse(raw)
+          if (
+            typeof orderId === 'string' &&
+            orderId &&
+            Number.isFinite(expiresAt) &&
+            expiresAt > Date.now()
+          ) {
+            // A return can only resume a lookup, never reopen a URL or mark a payment successful.
+            pending = { orderId, expiresAt }
+          } else {
+            sessionStorage.removeItem(key)
+          }
+        }
+      } catch {
+        // Storage may be blocked by the browser.
+      }
+      setCheckout(pending)
+    }
+    resume()
+    window.addEventListener('pageshow', resume)
+    return () => window.removeEventListener('pageshow', resume)
+  }, [key])
+
+  function onCheckout(order: PancakeCheckout) {
+    const { url, orderId, expiresAt } = order
+    if (!url || !sameTab) {
+      setCheckout(order)
+      return
+    }
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ orderId, expiresAt }))
+    } catch {
+      // Checkout still works without storage. The wallet refreshes on load.
+    }
+    window.location.assign(url)
+  }
+
+  function closeCheckout() {
+    setCheckout(undefined)
+    try {
+      sessionStorage.removeItem(key)
+    } catch {
+      // The browser may deny storage access.
+    }
+  }
+
+  return { checkout, onCheckout, closeCheckout, sameTab }
 }
 
 export function useWaffoPancakePayment(

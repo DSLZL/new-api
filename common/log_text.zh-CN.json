@@ -222,6 +222,7 @@
   "ValidateUserToken: failed to get token: %s": "ValidateUserToken: 获取令牌失败: %s",
   "WARNING: SESSION_SECRET is set to the default value 'random_string', please change it to a random string.": "警告：SESSION_SECRET被设置为默认值'random_string'，请修改为随机字符串。",
   "WARNING: TRUSTED_PROXIES is unset or blank; trusting loopback, RFC 1918, and IPv6 ULA proxy addresses for compatibility. Set TRUSTED_PROXIES=none to trust no proxies, or configure explicit proxy IPs/CIDRs to replace these defaults.": "警告：TRUSTED_PROXIES 未设置或为空。为兼容已有部署，来自回环地址、RFC 1918 内网地址和 IPv6 ULA 地址的代理会被信任。设置 TRUSTED_PROXIES=none 表示任何代理都不信任，也可以填写代理的 IP 或 CIDR 来替换这组默认值。",
+  "Waffo Pancake direct checkout declined trade_no=%s status=%d": "Waffo Pancake 直达下单被拒绝 trade_no=%s status=%d",
   "Waffo Pancake failed to create checkout session user_id=%d trade_no=%s error=%q": "Waffo Pancake 创建结账会话失败 user_id=%d trade_no=%s error=%q",
   "Waffo Pancake failed to create plan product store_id=%q name=%q amount=%q error=%q": "Waffo Pancake 创建套餐产品失败 store_id=%q name=%q amount=%q error=%q",
   "Waffo Pancake failed to create store and product orphan_store=%t store_id=%q error=%q": "Waffo Pancake 创建店铺与产品失败 orphan_store=%t store_id=%q error=%q",

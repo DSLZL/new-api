@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -442,6 +443,10 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 	user := model.User{Id: 9837, Username: "buyer", Email: "buyer@example.com", Group: "default", Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(&user).Error)
 	confirmPaymentComplianceForTest(t)
+	oldAddress, oldReturn := system_setting.ServerAddress, setting.WaffoPancakeReturnURL
+	t.Cleanup(func() { system_setting.ServerAddress, setting.WaffoPancakeReturnURL = oldAddress, oldReturn })
+	system_setting.ServerAddress, setting.WaffoPancakeReturnURL = "https://wallet.example/", ""
+	expectedReturn := "https://wallet.example/wallet"
 	options, unitPrice := common.OptionMap, setting.WaffoPancakeUnitPrice
 	display := operation_setting.GetGeneralSetting().QuotaDisplayType
 	t.Cleanup(func() {
@@ -456,9 +461,10 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 	submissions := 0
 	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
 		var payload struct {
-			BuyerIdentity, BuyerEmail, CheckoutSessionID, Language string
-			IncludePaymentMethods                                  []string
-			BillingDetail                                          *struct {
+			BuyerIdentity, BuyerEmail, CheckoutSessionID, Language, UserTerminal string
+			SuccessURL                                                           string
+			IncludePaymentMethods                                                []string
+			BillingDetail                                                        *struct {
 				Country    string
 				IsBusiness *bool
 			}
@@ -472,7 +478,17 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 			return pancakeTestResponse(200, `{"data":{"token":"buyer-fixture","expiresAt":"2099-01-01T00:00:00Z"}}`), nil
 		case "/v1/actions/checkout/create-session":
 			assert.Equal(t, user.Email, payload.BuyerEmail)
-			assert.Equal(t, []string{method}, payload.IncludePaymentMethods)
+			assert.Equal(t, expectedReturn, payload.SuccessURL)
+			if method == "" {
+				assert.Empty(t, payload.IncludePaymentMethods)
+				assert.Nil(t, payload.BillingDetail)
+			} else {
+				assert.Equal(t, []string{method}, payload.IncludePaymentMethods)
+				if assert.NotNil(t, payload.BillingDetail) {
+					assert.Equal(t, "CN", payload.BillingDetail.Country)
+					assert.Equal(t, new(false), payload.BillingDetail.IsBusiness)
+				}
+			}
 			return pancakeTestResponse(200, `{"data":{"sessionId":"cs_local","checkoutUrl":"https://pancake.waffo.ai/checkout/test","expiresAt":"2099-01-01T00:00:00Z"}}`), nil
 		case "/v1/actions/onetime-order/create-order":
 			submissions++
@@ -483,6 +499,8 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 			assert.NotEmpty(t, req.Header.Get("X-Idempotency-Key"))
 			assert.Equal(t, "cs_local", payload.CheckoutSessionID)
 			assert.Equal(t, "zh-Hans", payload.Language)
+			assert.Equal(t, user.Email, payload.BuyerEmail)
+			assert.Equal(t, "web", payload.UserTerminal)
 			require.NotNil(t, payload.BillingDetail)
 			assert.Equal(t, "CN", payload.BillingDetail.Country)
 			require.NotNil(t, payload.BillingDetail.IsBusiness)
@@ -516,6 +534,11 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 	assert.NotContains(t, pay("US"), "order_id")
 	method = "card"
 	assert.NotContains(t, pay("CN"), "order_id")
+	system_setting.ServerAddress, expectedReturn = "http://localhost:3000", ""
+	method = ""
+	assert.Contains(t, pay(""), "https://pancake.waffo.ai/checkout/test#token=buyer-fixture")
+	expectedReturn = "https://dashboard.example/wallet"
+	setting.WaffoPancakeReturnURL = expectedReturn
 	method = "wechat"
 	checkoutErr = "fields"
 	assert.Contains(t, pay("CN"), "https://pancake.waffo.ai/checkout/test#token=buyer-fixture")

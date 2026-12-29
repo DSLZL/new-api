@@ -34,10 +34,15 @@ import { api } from '@/lib/api'
 
 import { PancakeCheckoutDialog } from '../components/dialogs/pancake-checkout-dialog'
 import { PaymentConfirmDialog } from '../components/dialogs/payment-confirm-dialog'
-import { useWaffoPancakePayment } from '../hooks/use-waffo-pancake-payment'
+import {
+  usePancakeCheckout,
+  useWaffoPancakePayment,
+} from '../hooks/use-waffo-pancake-payment'
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  sessionStorage.clear()
   vi.useRealTimers()
 })
 
@@ -130,6 +135,60 @@ it.each([
   expect(start).not.toHaveBeenCalled()
 })
 
+it('takes mobile buyers to the selected Pancake page and restores only their original order on return', async () => {
+  const assign = vi.fn()
+  vi.stubGlobal('innerWidth', 390)
+  vi.stubGlobal('location', { ...window.location, assign })
+  const url = 'https://cashier.waffo.com/pay?session=private'
+  const expiresAt = Date.now() + 60000
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      message: 'success',
+      data: {
+        order_id: 'wallet-42',
+        checkout_url: url,
+        expires_at: new Date(expiresAt).toISOString(),
+      },
+    },
+  })
+  const wallet = renderHook(() => {
+    const { onCheckout, checkout } = usePancakeCheckout(7)
+    return { ...useWaffoPancakePayment(onCheckout, 'wechat'), checkout }
+  })
+  await act(async () => {
+    await wallet.result.current.processWaffoPancakePayment(10)
+  })
+  expect(assign).toHaveBeenCalledWith(url)
+  expect(wallet.result.current.checkout).toBeUndefined()
+  const stored = sessionStorage.getItem(sessionStorage.key(0) ?? '')
+  expect(JSON.parse(stored ?? 'null')).toEqual({
+    orderId: 'wallet-42',
+    expiresAt,
+  })
+  fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }))
+  expect(wallet.result.current.checkout).toEqual({
+    orderId: 'wallet-42',
+    expiresAt,
+  })
+  wallet.unmount()
+
+  const other = renderHook(() => usePancakeCheckout(8))
+  expect(other.result.current.checkout).toBeUndefined()
+  other.unmount()
+  const back = renderHook(() => usePancakeCheckout(7))
+  expect(back.result.current.checkout).toEqual({
+    orderId: 'wallet-42',
+    expiresAt,
+  })
+  act(() => back.result.current.closeCheckout())
+  back.unmount()
+  expect(
+    renderHook(() => usePancakeCheckout(7)).result.current.checkout
+  ).toBeUndefined()
+  expect(post).toHaveBeenCalledOnce()
+  expect(assign).toHaveBeenCalledOnce()
+})
+
 function history(
   status: string,
   trade = 'wallet-42',
@@ -143,13 +202,14 @@ function history(
   }
 }
 
-function openCheckout(url?: string) {
+function openCheckout(url?: string, inline = false) {
   const onPaid = vi.fn()
   const onClose = vi.fn()
   const client = new QueryClient()
   const view = render(
     <QueryClientProvider client={client}>
       <PancakeCheckoutDialog
+        inline={inline}
         checkout={{
           method: 'wechat',
           url,
@@ -195,6 +255,34 @@ it('keeps checkout inside the wallet and only refreshes after this Pancake credi
   expect(screen.queryByTitle('Waffo Pancake')).toBeNull()
   expect(onPaid).not.toHaveBeenCalled()
   await user.click(refresh)
+  await waitFor(() => expect(onPaid).toHaveBeenCalledOnce())
+})
+
+it('shows a returned mobile order in the wallet without a second dialog and waits for credit', async () => {
+  const user = userEvent.setup()
+  let respond!: (order: ReturnType<typeof history>) => void
+  const first = new Promise<ReturnType<typeof history>>((resolve) => {
+    respond = resolve
+  })
+  vi.spyOn(api, 'get')
+    .mockReturnValueOnce(first)
+    .mockResolvedValueOnce(history('paid'))
+    .mockResolvedValue(history('success'))
+  const { onPaid } = openCheckout(undefined, true)
+  expect(
+    screen.getByText('Checking this order. Please do not pay again.')
+  ).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByTitle('Waffo Pancake')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+  respond(history('pending'))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled()
+  )
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('Paid, awaiting credit')).toBeVisible()
+  expect(onPaid).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
   await waitFor(() => expect(onPaid).toHaveBeenCalledOnce())
 })
 

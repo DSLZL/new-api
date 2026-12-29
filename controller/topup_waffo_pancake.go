@@ -450,6 +450,10 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	}
 
 	expiresInSeconds := 30 * 60
+	returnURL := strings.TrimSpace(setting.WaffoPancakeReturnURL)
+	if returnURL == "" {
+		returnURL = paymentReturnPath("/wallet")
+	}
 	session, err := service.CreateWaffoPancakeCheckoutSession(c.Request.Context(), &service.WaffoPancakeCreateSessionParams{
 		ProductID:     q.ProductID,
 		Currency:      q.Currency,
@@ -460,6 +464,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		},
 		BuyerEmail:              email,
 		CheckoutMethod:          req.CheckoutMethod,
+		SuccessURL:              returnURL,
 		ExpiresInSeconds:        &expiresInSeconds,
 		OrderMerchantExternalID: tradeNo,
 	})
@@ -492,7 +497,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	if req.CheckoutMethod == "" {
 		// Keep the existing API contract for clients using the hosted checkout.
 		data["token"], data["token_expires_at"] = session.Token, session.TokenExpiresAt
-	} else if email != "" {
+	} else {
 		// Persist the session before handing the order to the payment provider.
 		session.CheckoutURL = session.PersonalCheckoutURL(c.Request.Context(), q.Environment, tradeNo)
 	}
