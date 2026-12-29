@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useFrontendStyle } from '@/context/frontend-style'
 
 import { VIEW_MODES, type ViewMode } from '../constants'
 
@@ -26,14 +27,25 @@ export interface LoadingSkeletonProps {
 }
 
 export function LoadingSkeleton(props: LoadingSkeletonProps) {
+  const team = useFrontendStyle().active === 'team'
   return (
     <div aria-busy='true'>
-      <div className='mx-auto mb-5 flex max-w-3xl flex-col items-center pt-5 sm:mb-10 sm:pt-10'>
-        <Skeleton className='h-[clamp(2.3rem,6.325vw,4.025rem)] w-48 max-w-full sm:w-64' />
-        <Skeleton className='mt-3 h-5 w-56 max-w-full sm:mt-4 sm:h-6' />
-        <Skeleton className='mt-2 h-5 w-full max-w-xl' />
-        <Skeleton className='mt-4 h-10 w-full max-w-2xl sm:mt-6' />
-      </div>
+      {team ? (
+        <div className='flex items-center justify-between gap-3 py-4 sm:gap-8 sm:py-3 lg:pe-6'>
+          <div className='ms-[1em] flex min-w-0 flex-col items-center text-[clamp(1.75rem,5.5vw,3.5rem)]'>
+            <Skeleton className='h-[1.15em] w-[4em] max-w-full' />
+            <Skeleton className='mt-2 h-4 w-36 max-w-full sm:mt-3 sm:h-5 sm:w-44 lg:h-6 lg:w-52' />
+          </div>
+          <div className='aspect-square w-[clamp(7.75rem,34vw,16rem)] shrink-0' />
+        </div>
+      ) : (
+        <div className='mx-auto mb-5 flex max-w-3xl flex-col items-center pt-5 sm:mb-10 sm:pt-10'>
+          <Skeleton className='h-[clamp(2.3rem,6.325vw,4.025rem)] w-48 max-w-full sm:w-64' />
+          <Skeleton className='mt-3 h-5 w-56 max-w-full sm:mt-4 sm:h-6' />
+          <Skeleton className='mt-2 h-5 w-full max-w-xl' />
+          <Skeleton className='mt-4 h-10 w-full max-w-2xl sm:mt-6' />
+        </div>
+      )}
       <div className='grid gap-4 xl:grid-cols-[280px_minmax(0,1fr)]'>
         <div className='hidden self-start rounded-xl border p-3 xl:block'>
           <Skeleton className='mb-4 h-5 w-24' />
@@ -54,6 +66,9 @@ export function LoadingSkeleton(props: LoadingSkeletonProps) {
         <div className='flex min-w-0 flex-col gap-4'>
           <div className='flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3'>
             <Skeleton className='h-7 w-20' />
+            {team && (
+              <Skeleton className='h-8 min-w-28 flex-1 rounded-lg sm:max-w-xs' />
+            )}
             <div className='flex flex-wrap gap-2'>
               <Skeleton className='h-7 w-32' />
               <Skeleton className='h-7 w-20' />

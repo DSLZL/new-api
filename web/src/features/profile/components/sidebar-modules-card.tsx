@@ -31,6 +31,7 @@ import {
 } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Switch } from '@/components/ui/switch'
+import { useFrontendStyle } from '@/context/frontend-style'
 import { parseSidebarModulesAdmin } from '@/features/system-settings/maintenance/config'
 import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
@@ -53,6 +54,7 @@ type SectionDef = {
 
 export function SidebarModulesCard() {
   const { t } = useTranslation()
+  const team = useFrontendStyle().active === 'team'
   const { status } = useStatus()
   const [loading, setLoading] = useState(false)
   const [config, setConfig] = useState<SidebarModulesConfig>({})
@@ -67,7 +69,7 @@ export function SidebarModulesCard() {
       modules: [
         {
           key: 'playground',
-          title: t('Playground'),
+          title: team ? t('Start a chat') : t('Playground'),
           description: t('AI model testing environment'),
         },
         {
@@ -84,7 +86,7 @@ export function SidebarModulesCard() {
       modules: [
         {
           key: 'detail',
-          title: t('Dashboard'),
+          title: team ? t('Console') : t('Dashboard'),
           description: t('System data statistics'),
         },
         {

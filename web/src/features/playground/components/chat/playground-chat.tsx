@@ -26,6 +26,8 @@ import {
 } from '@/components/ai-elements/conversation'
 import { Loader } from '@/components/ai-elements/loader'
 import { Message } from '@/components/ai-elements/message'
+import { useFrontendStyle } from '@/context/frontend-style'
+import { cn } from '@/lib/utils'
 
 import {
   getChatMessageRenderState,
@@ -193,7 +195,8 @@ export function PlaygroundChat({
     )
   })
 
-  if (visibleMessages.length === 0 && onSelectPrompt) {
+  const team = useFrontendStyle().active === 'team'
+  if (visibleMessages.length === 0 && (team || onSelectPrompt)) {
     chatContent = [
       <PlaygroundEmptyState key='empty' onSelectPrompt={onSelectPrompt} />,
     ]
@@ -202,7 +205,10 @@ export function PlaygroundChat({
   if (isLoadingMessages) {
     chatContent = [
       <div
-        className='text-muted-foreground flex min-h-[min(520px,calc(100svh-18rem))] items-center justify-center gap-2 text-sm'
+        className={cn(
+          'text-muted-foreground flex items-center justify-center gap-2 text-sm',
+          !team && 'min-h-[min(520px,calc(100svh-18rem))]'
+        )}
         key='loading'
       >
         <Loader />
@@ -214,7 +220,14 @@ export function PlaygroundChat({
   return (
     <Conversation>
       {/* Remove outer padding; apply padding to inner centered container to align with input */}
-      <ConversationContent className='p-0'>
+      <ConversationContent
+        className={cn(
+          'p-0',
+          team &&
+            (isLoadingMessages || visibleMessages.length === 0) &&
+            'grid min-h-full place-items-center'
+        )}
+      >
         <div className='mx-auto w-full max-w-4xl px-4 py-4'>{chatContent}</div>
       </ConversationContent>
       <ConversationScrollButton />

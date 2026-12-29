@@ -31,6 +31,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useFrontendStyle } from '@/context/frontend-style'
 import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -201,7 +202,8 @@ export function Dashboard() {
   const navigate = useNavigate()
   const params = route.useParams()
   const userRole = useAuthStore((state) => state.auth.user?.role)
-  const activeSection = (params.section ??
+  const team = useFrontendStyle().active === 'team'
+  const requestedSection = (params.section ??
     DASHBOARD_DEFAULT_SECTION) as DashboardSectionId
 
   const [modelData, setModelData] = useState<QuotaDataItem[]>([])
@@ -248,7 +250,6 @@ export function Dashboard() {
     []
   )
 
-  const meta = SECTION_META[activeSection] ?? SECTION_META.overview
   const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
   const visibleSections = useMemo(
     () =>
@@ -257,6 +258,11 @@ export function Dashboard() {
       ),
     [isAdmin]
   )
+  const activeSection =
+    team && !visibleSections.includes(requestedSection)
+      ? 'models'
+      : requestedSection
+  const meta = SECTION_META[activeSection] ?? SECTION_META.overview
   const handleSectionChange = useCallback(
     (section: string) => {
       void navigate({
@@ -326,98 +332,109 @@ export function Dashboard() {
     return <OverviewDashboard />
   }
 
+  const analytics = (
+    <section
+      aria-label={t('Dashboard')}
+      className='min-w-0 space-y-3 sm:space-y-4'
+    >
+      <div className='flex flex-wrap items-center justify-between gap-1.5 sm:gap-2'>
+        {showSectionTabs ? (
+          <Tabs
+            value={activeSection}
+            onValueChange={handleSectionChange}
+            className='min-w-0'
+          >
+            <TabsList
+              aria-label={t('Dashboard')}
+              className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'
+            >
+              {visibleSections.map((section) => (
+                <TabsTrigger key={section} value={section}>
+                  {t(SECTION_META[section].titleKey)}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        ) : (
+          <div />
+        )}
+        {sectionActions != null && (
+          <div className='flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2'>
+            {sectionActions}
+          </div>
+        )}
+      </div>
+      {activeSection === 'models' && (
+        <>
+          <FadeIn>
+            <Suspense fallback={<LogStatCardsFallback />}>
+              <LazyLogStatCards
+                filters={modelFilters}
+                onDataUpdate={handleDataUpdate}
+              />
+            </Suspense>
+          </FadeIn>
+          {isAdmin && (
+            <FadeIn delay={0.05}>
+              <Suspense fallback={<PerformanceOverviewFallback />}>
+                <LazyPerformanceOverview />
+              </Suspense>
+            </FadeIn>
+          )}
+          <FadeIn delay={0.1}>
+            <Suspense fallback={<ModelChartsFallback />}>
+              <LazyConsumptionDistributionChart
+                data={modelData}
+                loading={dataLoading}
+                defaultChartType={chartPreferences.consumptionDistributionChart}
+                timeGranularity={
+                  modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
+                }
+              />
+            </Suspense>
+          </FadeIn>
+          <FadeIn delay={0.15}>
+            <Suspense fallback={<ModelChartsFallback />}>
+              <LazyModelCharts
+                data={modelData}
+                loading={dataLoading}
+                defaultChartTab={chartPreferences.modelAnalyticsChart}
+                timeGranularity={
+                  modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
+                }
+              />
+            </Suspense>
+          </FadeIn>
+        </>
+      )}
+      {activeSection === 'users' && (
+        <FadeIn>
+          <Suspense fallback={<ModelChartsFallback />}>
+            <LazyUserCharts
+              filters={userChartsFilters}
+              onFiltersChange={setUserChartsFilters}
+            />
+          </Suspense>
+        </FadeIn>
+      )}
+      {activeSection === 'flow' && (
+        <FadeIn>
+          <Suspense fallback={<ModelChartsFallback />}>
+            <LazyFlowCharts
+              filters={modelFilters}
+              sensitiveVisible={flowSensitiveVisible}
+            />
+          </Suspense>
+        </FadeIn>
+      )}
+    </section>
+  )
+
+  if (team) return <OverviewDashboard>{analytics}</OverviewDashboard>
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t(meta.titleKey)}</SectionPageLayout.Title>
-      <SectionPageLayout.Content>
-        <div className='space-y-3 sm:space-y-4'>
-          <div className='flex flex-wrap items-center justify-between gap-1.5 sm:gap-2'>
-            {showSectionTabs ? (
-              <Tabs value={activeSection} onValueChange={handleSectionChange}>
-                <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-                  {visibleSections.map((section) => (
-                    <TabsTrigger key={section} value={section}>
-                      {t(SECTION_META[section].titleKey)}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-            ) : (
-              <div />
-            )}
-            {sectionActions != null && (
-              <div className='flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2'>
-                {sectionActions}
-              </div>
-            )}
-          </div>
-          {activeSection === 'models' && (
-            <>
-              <FadeIn>
-                <Suspense fallback={<LogStatCardsFallback />}>
-                  <LazyLogStatCards
-                    filters={modelFilters}
-                    onDataUpdate={handleDataUpdate}
-                  />
-                </Suspense>
-              </FadeIn>
-              {isAdmin && (
-                <FadeIn delay={0.05}>
-                  <Suspense fallback={<PerformanceOverviewFallback />}>
-                    <LazyPerformanceOverview />
-                  </Suspense>
-                </FadeIn>
-              )}
-              <FadeIn delay={0.1}>
-                <Suspense fallback={<ModelChartsFallback />}>
-                  <LazyConsumptionDistributionChart
-                    data={modelData}
-                    loading={dataLoading}
-                    defaultChartType={
-                      chartPreferences.consumptionDistributionChart
-                    }
-                    timeGranularity={
-                      modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
-                    }
-                  />
-                </Suspense>
-              </FadeIn>
-              <FadeIn delay={0.15}>
-                <Suspense fallback={<ModelChartsFallback />}>
-                  <LazyModelCharts
-                    data={modelData}
-                    loading={dataLoading}
-                    defaultChartTab={chartPreferences.modelAnalyticsChart}
-                    timeGranularity={
-                      modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
-                    }
-                  />
-                </Suspense>
-              </FadeIn>
-            </>
-          )}
-          {activeSection === 'users' && (
-            <FadeIn>
-              <Suspense fallback={<ModelChartsFallback />}>
-                <LazyUserCharts
-                  filters={userChartsFilters}
-                  onFiltersChange={setUserChartsFilters}
-                />
-              </Suspense>
-            </FadeIn>
-          )}
-          {activeSection === 'flow' && (
-            <FadeIn>
-              <Suspense fallback={<ModelChartsFallback />}>
-                <LazyFlowCharts
-                  filters={modelFilters}
-                  sensitiveVisible={flowSensitiveVisible}
-                />
-              </Suspense>
-            </FadeIn>
-          )}
-        </div>
-      </SectionPageLayout.Content>
+      <SectionPageLayout.Content>{analytics}</SectionPageLayout.Content>
     </SectionPageLayout>
   )
 }

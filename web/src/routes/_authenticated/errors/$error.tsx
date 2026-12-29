@@ -23,6 +23,7 @@ import { Header } from '@/components/layout'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { useFrontendStyle } from '@/context/frontend-style'
 import { ForbiddenError } from '@/features/errors/forbidden'
 import { GeneralError } from '@/features/errors/general-error'
 import { MaintenanceError } from '@/features/errors/maintenance-error'
@@ -35,6 +36,7 @@ export const Route = createFileRoute('/_authenticated/errors/$error')({
 
 function RouteComponent() {
   const { error } = Route.useParams()
+  const { active } = useFrontendStyle()
 
   const errorMap: Record<string, React.ComponentType> = {
     unauthorized: UnauthorisedError,
@@ -47,14 +49,16 @@ function RouteComponent() {
 
   return (
     <>
-      <Header>
-        <Search />
-        <div className='ms-auto flex items-center md:space-x-4'>
-          <ThemeSwitch />
-          <ConfigDrawer />
-          <ProfileDropdown />
-        </div>
-      </Header>
+      {active === 'default' && (
+        <Header>
+          <Search />
+          <div className='ms-auto flex items-center md:space-x-4'>
+            <ThemeSwitch />
+            <ConfigDrawer />
+            <ProfileDropdown />
+          </div>
+        </Header>
+      )}
       <div className='flex-1 [&>div]:h-full'>
         <ErrorComponent />
       </div>

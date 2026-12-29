@@ -17,11 +17,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
-import { User, Wallet, LogOut, Settings, ShieldCheck } from 'lucide-react'
-import { useMemo } from 'react'
+import {
+  User,
+  Wallet,
+  LogOut,
+  Palette,
+  Settings,
+  ShieldCheck,
+} from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfigDrawer } from '@/components/config-drawer'
+import { LanguageSwitcher } from '@/components/language-switcher'
 import { SignOutDialog } from '@/components/sign-out-dialog'
+import { ThemeSwitch } from '@/components/theme-switch'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
@@ -40,12 +50,20 @@ import { useAuthStore } from '@/stores/auth-store'
 
 const avatarFallbackClassName = 'font-semibold text-white'
 
-export function ProfileDropdown() {
+type ProfileDropdownProps = {
+  theme?: 'settings' | 'switch'
+  showLanguageSwitcher?: boolean
+}
+
+export function ProfileDropdown(props: ProfileDropdownProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [open, setOpen] = useDialogState()
+  const [themeOpen, setThemeOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const user = useAuthStore((state) => state.auth.user)
   const { displayName, roleLabel } = useUserDisplay(user)
+  const profileLabel = t('Profile')
   const isSuperAdmin = user?.role === ROLE.SUPER_ADMIN
   const isWalletVisible = useIsSidebarModuleVisible('/wallet')
   const isSecurityVisible = useIsSidebarModuleVisible('/security')
@@ -60,6 +78,9 @@ export function ProfileDropdown() {
     <>
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger
+          ref={triggerRef}
+          aria-label={profileLabel}
+          title={profileLabel}
           render={<Button variant='ghost' className='relative size-6 p-0' />}
         >
           <Avatar className='size-6'>
@@ -138,6 +159,22 @@ export function ProfileDropdown() {
 
           <DropdownMenuSeparator />
 
+          {props.theme === 'settings' && (
+            <DropdownMenuItem
+              data-preference='theme'
+              aria-haspopup='dialog'
+              onClick={() => setThemeOpen(true)}
+            >
+              <Palette aria-hidden='true' />
+              {t('Theme Settings')}
+            </DropdownMenuItem>
+          )}
+          {props.theme === 'switch' && <ThemeSwitch submenu />}
+          {props.showLanguageSwitcher && <LanguageSwitcher submenu />}
+          {(props.theme || props.showLanguageSwitcher) && (
+            <DropdownMenuSeparator />
+          )}
+
           <DropdownMenuItem variant='destructive' onClick={() => setOpen(true)}>
             <LogOut className='size-4' />
             {t('Sign out')}
@@ -145,6 +182,13 @@ export function ProfileDropdown() {
         </DropdownMenuContent>
       </DropdownMenu>
 
+      {props.theme === 'settings' && (
+        <ConfigDrawer
+          open={themeOpen}
+          onOpenChange={setThemeOpen}
+          finalFocus={triggerRef}
+        />
+      )}
       <SignOutDialog open={!!open} onOpenChange={setOpen} />
     </>
   )

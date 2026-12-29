@@ -285,6 +285,13 @@ func validateOptionValue(key string, value string) error {
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}
+	if key == system_setting.FrontendSwitcherDefaultStyleKey && !system_setting.ValidateFrontendStyleID(value) {
+		return common.NewMessage("Invalid default frontend style ID")
+	}
+	if key == system_setting.FrontendSwitcherEnabledStylesKey {
+		_, err := system_setting.ParseFrontendSwitcherEnabledStyles(value)
+		return err
+	}
 	return nil
 }
 

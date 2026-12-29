@@ -20,6 +20,8 @@ For commercial licensing, please contact support@quantumnous.com
 // Wallet Constants
 // ============================================================================
 
+export const WALLET_REFERRALS_ID = 'wallet-referrals'
+
 /**
  * Default preset amount multipliers
  * Used to generate quick select amounts based on minimum topup

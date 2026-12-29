@@ -16,17 +16,27 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
+import { UserPlus } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+
 import { ConfigDrawer } from '@/components/config-drawer'
+import { FrontendStyleSwitcher } from '@/components/frontend-style-switcher'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
+import { Button } from '@/components/ui/button'
+import { useFrontendStyle } from '@/context/frontend-style'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
+import { WALLET_REFERRALS_ID } from '@/features/wallet/constants'
 import { useNotifications } from '@/hooks/use-notifications'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
+import { AccountBalances } from './account-balances'
 import { Header } from './header'
 import { SystemBrand } from './system-brand'
 import { TopNav } from './top-nav'
@@ -104,33 +114,61 @@ export function AppHeader({
   showConfigDrawer = true,
   showProfileDropdown = true,
 }: AppHeaderProps) {
+  const { t } = useTranslation()
+  const team = useFrontendStyle().active === 'team'
+  const isWalletVisible = useIsSidebarModuleVisible('/wallet')
   // Prioritize dynamically generated links from backend
   const dynamicLinks = useTopNavLinks()
-  const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
+  const links = (dynamicLinks.length > 0 ? dynamicLinks : navLinks).filter(
+    (link) => !team || link.href !== '/pricing'
+  )
 
   // Notifications hook
   const notifications = useNotifications()
 
+  const brand = (
+    <div className='@container/system-brand flex min-w-0 flex-1 items-center min-[360px]:gap-1'>
+      <SystemBrand variant='inline' />
+      <SystemUpdateAction presentation='version' />
+    </div>
+  )
   return (
-    <Header>
-      <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1'>
-        <SystemBrand variant='inline' />
-        <SystemUpdateAction presentation='version' />
-      </div>
+    <Header brand={team ? brand : undefined}>
+      {!team && brand}
+      {team && rightContent == null && showSearch && <Search />}
 
       {leftContent ? (
         <div className='ms-2 flex items-center'>{leftContent}</div>
       ) : null}
 
       {rightContent ?? (
-        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2'>
+        <div className='ms-auto flex shrink-0 items-center min-[360px]:gap-1 sm:gap-2'>
           {showTopNav && (
             <div className='me-1 hidden lg:block'>
-              <TopNav links={links} />
+              <TopNav
+                links={links}
+                className={team ? 'lg:max-xl:space-x-2' : undefined}
+              />
             </div>
           )}
-          {showSearch && (
+          {!team && showSearch && (
             <Search className='w-8 flex-none [&>span]:hidden sm:[&>span]:inline' />
+          )}
+          {team && showProfileDropdown && isWalletVisible && (
+            <Button
+              role='link'
+              variant='ghost'
+              className='text-muted-foreground size-8 p-0 xl:w-auto xl:px-2'
+              render={<Link to='/wallet' hash={WALLET_REFERRALS_ID} />}
+            >
+              <UserPlus aria-hidden='true' />
+              <span className='sr-only xl:not-sr-only'>
+                {t('Invite friends')}
+              </span>
+            </Button>
+          )}
+          {team && showProfileDropdown && (
+            <AccountBalances isWalletVisible={isWalletVisible} />
           )}
           {showNotifications && (
             <NotificationPopover
@@ -144,9 +182,15 @@ export function AppHeader({
               loading={notifications.loading}
             />
           )}
-          <LanguageSwitcher />
-          {showConfigDrawer && <ConfigDrawer />}
-          {showProfileDropdown && <ProfileDropdown />}
+          <FrontendStyleSwitcher />
+          {!team && <LanguageSwitcher />}
+          {!team && showConfigDrawer && <ConfigDrawer />}
+          {showProfileDropdown && (
+            <ProfileDropdown
+              showLanguageSwitcher={team}
+              theme={team && showConfigDrawer ? 'settings' : undefined}
+            />
+          )}
         </div>
       )}
     </Header>

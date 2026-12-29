@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useMemo } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -28,6 +28,7 @@ import {
   FormLabel,
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
+import { useFrontendStyle } from '@/context/frontend-style'
 
 import {
   SettingsControlChildren,
@@ -62,6 +63,7 @@ export function SidebarModulesSection({
   initialSerialized,
 }: SidebarModulesSectionProps) {
   const { t } = useTranslation()
+  const team = useFrontendStyle().active === 'team'
   const updateOption = useUpdateOption()
 
   const sectionMeta: Record<string, { title: string; description: string }> = {
@@ -89,7 +91,7 @@ export function SidebarModulesSection({
   > = {
     chat: {
       playground: {
-        title: t('Playground'),
+        title: team ? t('Start a chat') : t('Playground'),
         description: t('Experiment with prompts and models in real time.'),
       },
       chat: {
@@ -99,7 +101,7 @@ export function SidebarModulesSection({
     },
     console: {
       detail: {
-        title: t('Dashboard'),
+        title: team ? t('Console') : t('Dashboard'),
         description: t('Aggregated usage metrics and trend charts.'),
       },
       token: {
@@ -169,6 +171,7 @@ export function SidebarModulesSection({
   const form = useForm<SidebarFormValues>({
     defaultValues: formDefaults,
   })
+  const values = useWatch({ control: form.control })
 
   useEffect(() => {
     form.reset(formDefaults)
@@ -260,10 +263,7 @@ export function SidebarModulesSection({
                               <Switch
                                 checked={Boolean(field.value)}
                                 onCheckedChange={field.onChange}
-                                disabled={
-                                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                                  !form.watch(`${sectionKey}.enabled` as any)
-                                }
+                                disabled={!values[sectionKey]?.enabled}
                               />
                             </FormControl>
                           </SettingsSwitchItem>

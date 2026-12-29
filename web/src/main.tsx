@@ -30,6 +30,7 @@ import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
+import { frontendStylesQuery } from './context/frontend-style'
 import { ThemeProvider } from './context/theme-provider'
 import './i18n/config'
 // Generated Routes
@@ -46,6 +47,8 @@ installBuildMetadata()
 const queryClient = createAppQueryClient(() => {
   void router.navigate({ to: '/500' })
 })
+
+void queryClient.prefetchQuery(frontendStylesQuery)
 
 // Create a new router instance
 const router = createRouter({

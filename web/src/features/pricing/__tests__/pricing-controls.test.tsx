@@ -31,6 +31,9 @@ import type { PricingModel } from '../types'
 function toolbarProps(): PricingToolbarProps {
   return {
     filteredCount: 2,
+    searchInput: '',
+    onSearchChange: vi.fn(),
+    onClearSearch: vi.fn(),
     totalCount: 2,
     sortBy: 'name',
     tokenUnit: 'M',
@@ -62,6 +65,42 @@ function toolbarProps(): PricingToolbarProps {
 }
 
 describe('pricing controls', () => {
+  it.each(['card', 'table'] as const)(
+    'keeps one model search between filters and pricing controls in the sticky %s toolbar',
+    (viewMode) => {
+      render(<PricingToolbar {...toolbarProps()} viewMode={viewMode} />)
+      const toolbar = screen.getByRole('group', { name: 'Filters' })
+      expect(toolbar).toHaveClass('sticky', 'top-(--pricing-toolbar-top)')
+      const search = within(toolbar).getByRole('textbox', {
+        name: 'Search models',
+      })
+      expect(
+        within(toolbar).getByRole('button', { name: 'Filter' })
+      ).toAppearBefore(search)
+      expect(search).toAppearBefore(
+        within(toolbar).getByRole('button', { name: 'Standard' })
+      )
+    }
+  )
+
+  it('lets the user type and clear a search while another filter stays active', async () => {
+    const user = userEvent.setup()
+    const props = {
+      ...toolbarProps(),
+      vendorFilter: 'OpenAI',
+      hasActiveFilters: true,
+    }
+    const { rerender } = render(<PricingToolbar {...props} />)
+    const search = screen.getByRole('textbox', { name: 'Search models' })
+    await user.type(search, 'g')
+    expect(props.onSearchChange).toHaveBeenCalledWith('g')
+    rerender(<PricingToolbar {...props} searchInput='g' />)
+    await user.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(props.onClearSearch).toHaveBeenCalledOnce()
+    expect(props.onClearFilters).not.toHaveBeenCalled()
+    expect(search).toHaveFocus()
+  })
+
   it.each<{
     name: string
     pricing: Partial<PricingModel>

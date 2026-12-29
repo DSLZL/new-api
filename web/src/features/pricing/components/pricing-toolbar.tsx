@@ -44,6 +44,9 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { useFrontendStyle } from '@/context/frontend-style'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import {
@@ -54,8 +57,12 @@ import {
 } from '../constants'
 import type { PricingModel, PricingVendor, TokenUnit } from '../types'
 import { PricingSidebar } from './pricing-sidebar'
+import { SearchBar } from './search-bar'
 
 export interface PricingToolbarProps {
+  searchInput: string
+  onSearchChange: (value: string) => void
+  onClearSearch: () => void
   filteredCount: number
   totalCount?: number
   sortBy: string
@@ -87,7 +94,9 @@ export interface PricingToolbarProps {
 }
 
 export function PricingToolbar(props: PricingToolbarProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const team = useFrontendStyle().active === 'team'
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
   const sortLabels = getSortLabels(t)
   const sortEntries = Object.entries(sortLabels)
@@ -103,8 +112,23 @@ export function PricingToolbar(props: PricingToolbarProps) {
   ]
 
   return (
-    <div className='bg-card rounded-xl border p-3'>
-      <div className='flex flex-wrap items-center justify-between gap-3'>
+    <div
+      role='group'
+      aria-label={t('Filters')}
+      data-slot='pricing-toolbar'
+      className={
+        team
+          ? 'bg-card @container sticky top-(--pricing-toolbar-top) z-20 rounded-xl border p-2 sm:p-3'
+          : 'bg-card rounded-xl border p-3'
+      }
+    >
+      <div
+        className={
+          team
+            ? 'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 @min-[50rem]:grid-cols-[1fr_clamp(11rem,calc(100cqi-42rem),30rem)_1fr]'
+            : 'flex flex-wrap items-center justify-between gap-3'
+        }
+      >
         <div className='flex items-center gap-2'>
           <Button
             type='button'
@@ -122,21 +146,40 @@ export function PricingToolbar(props: PricingToolbarProps) {
             )}
           </Button>
 
-          <div className='text-muted-foreground flex items-baseline gap-1 text-sm'>
+          <div
+            aria-live='polite'
+            className='text-muted-foreground flex items-baseline gap-1 text-sm whitespace-nowrap @max-[28rem]:sr-only'
+          >
             <span className='text-foreground font-semibold tabular-nums'>
-              {props.filteredCount.toLocaleString()}
+              {formatNumber(props.filteredCount, locale)}
             </span>
             <span>{props.filteredCount === 1 ? t('model') : t('models')}</span>
             {props.totalCount != null &&
               props.filteredCount !== props.totalCount && (
                 <span className='text-muted-foreground/60 text-xs'>
-                  / {props.totalCount.toLocaleString()}
+                  / {formatNumber(props.totalCount, locale)}
                 </span>
               )}
           </div>
         </div>
 
-        <div className='flex min-w-0 flex-wrap items-center gap-2'>
+        {team && (
+          <SearchBar
+            value={props.searchInput}
+            onChange={props.onSearchChange}
+            onClear={props.onClearSearch}
+            placeholder={t('Search model name, provider, endpoint, or tag...')}
+            className='min-w-0'
+          />
+        )}
+
+        <div
+          className={
+            team
+              ? 'col-span-full flex flex-wrap items-center justify-between gap-1 @min-[30rem]:justify-end @min-[30rem]:gap-2 @min-[50rem]:col-span-1 @min-[50rem]:w-max @min-[50rem]:max-w-[55cqi] @min-[50rem]:justify-self-end'
+              : 'flex min-w-0 flex-wrap items-center gap-2'
+          }
+        >
           <ToggleGroup
             value={[props.showRechargePrice ? 'recharge' : 'standard']}
             onValueChange={(values) => {
@@ -173,12 +216,14 @@ export function PricingToolbar(props: PricingToolbarProps) {
                   type='button'
                   variant='outline'
                   size='sm'
-                  className='h-8 gap-1.5 px-3 text-xs'
+                  className='h-8 min-w-7 gap-1.5 px-1.5 text-xs @min-[23rem]:px-3'
                 />
               }
             >
               <ArrowUpDown className='size-3.5' />
-              <span>{sortLabels[props.sortBy as SortOption] || t('Sort')}</span>
+              <span className='max-w-24 truncate @max-[23rem]:sr-only'>
+                {sortLabels[props.sortBy as SortOption] || t('Sort')}
+              </span>
             </DropdownMenuTrigger>
             <DropdownMenuContent align='end' className='w-44'>
               {sortGroups.map((group, index) => (

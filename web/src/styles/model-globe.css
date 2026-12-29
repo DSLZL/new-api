@@ -1,0 +1,101 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+@keyframes model-globe-rotate {
+  from {
+    transform: rotateY(0deg);
+  }
+  to {
+    transform: rotateY(360deg);
+  }
+}
+
+.model-globe {
+  pointer-events: none;
+}
+
+.model-globe-stage,
+.model-globe-axis,
+.model-globe-turn,
+.model-globe-point {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+}
+
+.model-globe-stage {
+  perspective: 185cqi;
+}
+
+.model-globe-axis {
+  transform: rotateZ(-12deg) rotateX(12deg);
+}
+
+.model-globe-turn {
+  animation: model-globe-rotate 34s linear infinite;
+}
+
+/* Counter-rotate the faces so the logos stay readable at every longitude. */
+.model-globe-face {
+  display: grid;
+  place-items: center;
+  animation-direction: reverse;
+}
+
+.model-globe-logo {
+  width: clamp(1.875rem, 16cqi, 2.625rem);
+  height: auto;
+  aspect-ratio: 1;
+  transform: rotateX(-12deg) rotateZ(12deg);
+  transition: scale 150ms;
+}
+
+.model-globe-logo > span > :is(svg, img, div) {
+  max-width: 100%;
+  max-height: 100%;
+  background: transparent;
+}
+
+.model-globe-logo > span > :is(svg, img) {
+  width: 100%;
+  height: 100%;
+}
+
+.model-globe-logo:is(:hover, :focus-visible) {
+  scale: 1.12;
+}
+
+.model-globe-logo[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  bottom: -2px;
+  width: 0.95rem;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--primary);
+}
+
+.model-globe:has(button:is(:hover, :active, :focus-visible)) .model-globe-turn {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-globe-turn {
+    animation: none;
+  }
+}

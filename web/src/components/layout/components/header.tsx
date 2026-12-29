@@ -19,9 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
 
-type HeaderProps = React.HTMLAttributes<HTMLElement>
+type HeaderProps = React.HTMLAttributes<HTMLElement> & {
+  brand?: React.ReactNode
+}
 
-export function Header({ className, children, ...props }: HeaderProps) {
+export function Header({ brand, className, children, ...props }: HeaderProps) {
   return (
     <header
       className={cn(
@@ -30,8 +32,16 @@ export function Header({ className, children, ...props }: HeaderProps) {
       )}
       {...props}
     >
-      <div className='flex h-full items-center gap-1.5 px-2 sm:gap-2 sm:px-3'>
-        <SidebarTrigger variant='ghost' className='size-8' />
+      <div className='flex h-full items-center pe-1 min-[360px]:pe-2 sm:pe-3'>
+        <div
+          className={cn(
+            'flex min-w-0 items-center px-1 min-[360px]:gap-1.5 min-[360px]:px-2 sm:gap-2 sm:px-3',
+            brand && 'flex-1 md:w-(--sidebar-width) md:flex-none'
+          )}
+        >
+          <SidebarTrigger variant='ghost' className='size-8' />
+          {brand}
+        </div>
         {children}
       </div>
     </header>

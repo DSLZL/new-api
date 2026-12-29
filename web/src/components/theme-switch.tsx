@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Moon, Sun } from 'lucide-react'
+import { Moon, Palette, Sun } from 'lucide-react'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -26,11 +26,14 @@ import {
   DropdownMenuContent,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useTheme } from '@/context/theme-provider'
 
-export function ThemeSwitch() {
+export function ThemeSwitch(props: { submenu?: boolean }) {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
 
@@ -42,6 +45,32 @@ export function ThemeSwitch() {
     if (metaThemeColor) metaThemeColor.setAttribute('content', themeColor)
   }, [theme])
 
+  const options = (
+    <DropdownMenuRadioGroup value={theme} onValueChange={setTheme}>
+      <DropdownMenuRadioItem value='light' closeOnClick>
+        {t('Light')}
+      </DropdownMenuRadioItem>
+      <DropdownMenuRadioItem value='dark' closeOnClick>
+        {t('Dark')}
+      </DropdownMenuRadioItem>
+      <DropdownMenuRadioItem value='system' closeOnClick>
+        {t('System')}
+      </DropdownMenuRadioItem>
+    </DropdownMenuRadioGroup>
+  )
+
+  if (props.submenu) {
+    return (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger data-preference='theme'>
+          <Palette aria-hidden='true' />
+          {t('Theme Settings')}
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent>{options}</DropdownMenuSubContent>
+      </DropdownMenuSub>
+    )
+  }
+
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger
@@ -51,19 +80,7 @@ export function ThemeSwitch() {
         <Moon className='absolute size-[1.2rem] scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0' />
         <span className='sr-only'>{t('Toggle theme')}</span>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align='end'>
-        <DropdownMenuRadioGroup value={theme} onValueChange={setTheme}>
-          <DropdownMenuRadioItem value='light' closeOnClick>
-            {t('Light')}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value='dark' closeOnClick>
-            {t('Dark')}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value='system' closeOnClick>
-            {t('System')}
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
+      <DropdownMenuContent align='end'>{options}</DropdownMenuContent>
     </DropdownMenu>
   )
 }

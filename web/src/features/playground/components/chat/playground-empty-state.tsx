@@ -25,10 +25,12 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ConversationEmptyState } from '@/components/ai-elements/conversation'
 import { Button } from '@/components/ui/button'
+import { useFrontendStyle } from '@/context/frontend-style'
 
 type PlaygroundEmptyStateProps = {
-  onSelectPrompt: (prompt: string) => void
+  onSelectPrompt?: (prompt: string) => void
 }
 
 const starterPrompts = [
@@ -42,6 +44,19 @@ export function PlaygroundEmptyState({
   onSelectPrompt,
 }: PlaygroundEmptyStateProps) {
   const { t } = useTranslation()
+  const { active } = useFrontendStyle()
+  if (active === 'team') {
+    return (
+      <ConversationEmptyState className='mx-auto h-auto max-w-2xl gap-5 p-0'>
+        <div className='bg-muted/50 text-muted-foreground flex size-11 items-center justify-center rounded-xl border'>
+          <MessageSquarePlusIcon className='size-5' aria-hidden='true' />
+        </div>
+        <h2 className='text-xl font-semibold tracking-tight text-balance md:text-2xl'>
+          {t('Start a conversation')}
+        </h2>
+      </ConversationEmptyState>
+    )
+  }
 
   return (
     <div className='flex min-h-[min(520px,calc(100svh-18rem))] items-center justify-center px-1 py-8 md:py-12'>
@@ -69,7 +84,7 @@ export function PlaygroundEmptyState({
               <Button
                 className='h-auto min-h-11 justify-start gap-2 px-3 py-2.5 text-left whitespace-normal'
                 key={text}
-                onClick={() => onSelectPrompt(prompt)}
+                onClick={() => onSelectPrompt?.(prompt)}
                 variant='outline'
               >
                 <Icon className='text-muted-foreground size-4' />

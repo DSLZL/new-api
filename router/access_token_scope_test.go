@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,6 +35,8 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/privacy-policy",
 	"GET /api/about",
 	"GET /api/home_page_content",
+	"GET /api/frontend/styles",
+	"POST /api/frontend/select",
 	"GET /api/ratio_config",
 	"GET /api/user/groups",
 
@@ -144,6 +147,99 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 		assert.Equal(t, "scope", rule.Kind(), key)
 		assert.Equal(t, service.AccessTokenScopeOf(permission), rule.Scope(), key)
 	}
+}
+
+func TestFrontendStylesPersonalChoice(t *testing.T) {
+	engine := newAccessTokenScopeTestEngine(t)
+	list := func(cookie *http.Cookie) string {
+		req := httptest.NewRequest(http.MethodGet, "/api/frontend/styles", nil)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Header().Get("Cache-Control"), "no-store")
+		var resp struct {
+			Data struct {
+				Active string `json:"active"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp.Data.Active
+	}
+	assert.Equal(t, "team", list(nil))
+	assert.Equal(t, "team", list(&http.Cookie{Name: "new_api_frontend", Value: "missing"}))
+
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/frontend/select", strings.NewReader(`{"id":"default"}`)))
+	cookies := rec.Result().Cookies()
+	require.Len(t, cookies, 1)
+	assert.Equal(t, "new_api_frontend", cookies[0].Name)
+	assert.Equal(t, "default", list(cookies[0]))
+	assert.Equal(t, "team", list(nil))
+
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/frontend/select", strings.NewReader(`{"id":"missing"}`)))
+	assert.Empty(t, rec.Result().Cookies())
+	assert.Contains(t, rec.Body.String(), `"success":false`)
+}
+
+func TestFrontendStylesSiteDefaultRequiresRoot(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.Option{}, &model.SystemTask{}))
+	engine := newAccessTokenScopeTestEngine(t)
+	oldOptions := common.OptionMap
+	oldConfig := config.GlobalConfig.ExportAllConfigs()
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		common.OptionMap = oldOptions
+		require.NoError(t, config.GlobalConfig.LoadFromDB(oldConfig))
+	})
+	call := func(method, path, body, bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/frontend/"+path, strings.NewReader(body))
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		req.AddCookie(&http.Cookie{Name: "new_api_frontend", Value: "team"})
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec
+	}
+
+	const classicOnly = `{"default_style":"default","allow_all":false,"enabled_styles":["default"]}`
+	assert.Equal(t, http.StatusUnauthorized, call("GET", "admin/styles", "", "").Code)
+	assert.Equal(t, http.StatusUnauthorized, call("PUT", "admin/config", classicOnly, "").Code)
+	for _, tc := range []struct {
+		name, scope string
+		role, want  int
+	}{
+		{"admin", "option:write", common.RoleAdminUser, http.StatusForbidden},
+		{"reader", "option:read", common.RoleRootUser, http.StatusForbidden},
+		{"root", "option:write", common.RoleRootUser, http.StatusOK},
+	} {
+		user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
+		require.NoError(t, model.DB.Create(&user).Error)
+		suffix, err := common.GenerateRandomCharsKey(43)
+		require.NoError(t, err)
+		raw := model.AccessTokenPrefix + suffix
+		token := model.UserAccessToken{Name: tc.name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+		require.NoError(t, token.SetScopes([]string{tc.scope}))
+		require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+		rec := call("PUT", "admin/config", classicOnly, raw)
+		require.Equal(t, tc.want, rec.Code, tc.name)
+		if tc.want == http.StatusOK {
+			require.Contains(t, rec.Body.String(), `"success":true`)
+			bad := call("PUT", "admin/config", `{"default_style":"team","allow_all":false,"enabled_styles":["default"]}`, raw)
+			assert.Contains(t, bad.Body.String(), `"success":false`)
+		}
+	}
+	list := call("GET", "styles", "", "")
+	assert.Contains(t, list.Body.String(), `"active":"default"`)
+	assert.NotContains(t, list.Body.String(), `"team"`)
+	disabled := call("POST", "select", `{"id":"team"}`, "")
+	assert.Contains(t, disabled.Body.String(), `"success":false`)
+	assert.Empty(t, disabled.Result().Cookies())
 }
 
 func TestPancakeConfigRequiresRoot(t *testing.T) {

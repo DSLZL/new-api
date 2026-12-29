@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   Activity,
+  Boxes,
+  MessageSquarePlusIcon,
   Box,
   ClipboardList,
   CreditCard,
@@ -41,6 +43,8 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import { useFrontendStyle } from '@/context/frontend-style'
+import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 import { ROLE } from '@/lib/roles'
 
 /**
@@ -51,6 +55,8 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
+  const team = useFrontendStyle().active === 'team'
+  const modelSquare = useTopNavLinks().find((link) => link.href === '/pricing')
 
   return {
     navGroups: [
@@ -59,10 +65,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         title: t('Chat'),
         items: [
           {
-            title: t('Playground'),
+            title: team ? t('Start a chat') : t('Playground'),
             url: '/playground',
-            icon: FlaskConical,
+            icon: team ? MessageSquarePlusIcon : FlaskConical,
           },
+          ...(team && modelSquare
+            ? [{ title: modelSquare.title, url: modelSquare.href, icon: Boxes }]
+            : []),
           {
             title: t('Chat'),
             icon: MessageSquare,
@@ -75,15 +84,22 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         title: t('General'),
         items: [
           {
-            title: t('Overview'),
+            title: team ? t('Console') : t('Overview'),
             url: '/dashboard/overview',
+            activeUrls: team
+              ? ['/dashboard/models', '/dashboard/flow', '/dashboard/users']
+              : undefined,
             icon: Activity,
           },
-          {
-            title: t('Dashboard'),
-            url: '/dashboard/models',
-            icon: LayoutDashboard,
-          },
+          ...(team
+            ? []
+            : [
+                {
+                  title: t('Dashboard'),
+                  url: '/dashboard/models',
+                  icon: LayoutDashboard,
+                },
+              ]),
           {
             title: t('API Keys'),
             url: '/keys',

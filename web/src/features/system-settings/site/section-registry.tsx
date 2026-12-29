@@ -28,6 +28,7 @@ import { NoticeSection } from '../maintenance/notice-section'
 import { SidebarModulesSection } from '../maintenance/sidebar-modules-section'
 import type { SiteSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { FrontendStylesSection } from './frontend-styles-section'
 
 const SITE_SECTIONS = [
   {
@@ -90,6 +91,11 @@ const SITE_SECTIONS = [
         />
       )
     },
+  },
+  {
+    id: 'frontend-styles',
+    titleKey: 'Frontend Styles',
+    build: () => <FrontendStylesSection />,
   },
 ] as const
 
