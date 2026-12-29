@@ -53,6 +53,7 @@ jobs:
 
   prepare:
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     if: >-
@@ -61,6 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
+      parts: ${{ steps.plan.outputs.parts }}
       sha: ${{ steps.plan.outputs.sha }}
       tag: ${{ steps.plan.outputs.tag }}
     steps:
@@ -72,12 +74,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BOOTSTRAP_SHA: ${{ vars.DS_BOOTSTRAP_SHA }}
         run: python3 .github/ds/sync.py
+      - name: Load optional test durations once for all runners
+        if: contains(fromJSON('["merge","publish","recheck"]'), steps.plan.outputs.mode)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          history="$RUNNER_TEMP/history"
+          if timeout 15s gh run download --repo "$GITHUB_REPOSITORY" --name ds-web-times --dir "$history" &&
+             [[ -f "$history/web-times.json" && ! -L "$history/web-times.json" ]] &&
+             [[ $(stat -c %s "$history/web-times.json") -le 1048576 ]]; then
+            cp "$history/web-times.json" web-times.json
+          else
+            echo "No timing history available. Balancing Vitest by file size."
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: plan
           path: |
             plan.json
             candidate.bundle
+            web-times.json
           if-no-files-found: error
 
   verify:
@@ -89,9 +105,10 @@ jobs:
       fail-fast: false
       matrix:
         side: ${{ fromJSON(needs.prepare.outputs.mode == 'merge' && '["baseline","candidate"]' || '["candidate"]') }}
+        part: ${{ fromJSON(needs.prepare.outputs.parts) }}
     services:
       mysql:
-        image: mysql:8.4
+        image: ${{ matrix.part == 'go' && 'mysql:8.4' || '' }}
         env:
           MYSQL_DATABASE: ds_test
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
@@ -99,7 +116,7 @@ jobs:
         ports: ["3306:3306"]
         options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=20
       postgres:
-        image: postgres:16
+        image: ${{ matrix.part == 'go' && 'postgres:16' || '' }}
         env:
           POSTGRES_DB: ds_test
           POSTGRES_HOST_AUTH_METHOD: trust
@@ -107,7 +124,9 @@ jobs:
         options: --health-cmd="pg_isready" --health-interval=5s --health-retries=20
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with: {fetch-depth: 0, persist-credentials: false}
+        with:
+          fetch-depth: ${{ needs.prepare.outputs.mode == 'merge' && '0' || '1' }}
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: plan, path: "${{ runner.temp }}/ds"}
       - name: Check out the exact object in a credential-free job
@@ -115,18 +134,20 @@ jobs:
           SIDE: ${{ matrix.side }}
           CANDIDATE: ${{ needs.prepare.outputs.sha }}
         run: |
-          cp .github/ds/verify.sh "$RUNNER_TEMP/verify.sh"
+          cp .github/ds/{verify.sh,shards.py} "$RUNNER_TEMP/"
           if [[ "$SIDE" == candidate && -f "$RUNNER_TEMP/ds/candidate.bundle" ]]; then
             git fetch "$RUNNER_TEMP/ds/candidate.bundle" refs/ds/candidate
             git checkout --detach "$CANDIDATE"
           fi
           echo "DS_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+      - if: matrix.part == 'go'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with: {go-version-file: go.mod, cache: false}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with: {bun-version: '1.4.4'}
-      - name: Build and test all packages
+      - name: Verify ${{ matrix.side }} / ${{ matrix.part }}
         env:
+          PART: ${{ matrix.part }}
           DS_TAG: ${{ needs.prepare.outputs.tag }}
           TEST_MYSQL_DSN: root@tcp(127.0.0.1:3306)/ds_test?parseTime=true
           TEST_POSTGRES_DSN: postgres://postgres@127.0.0.1:5432/ds_test?sslmode=disable
@@ -134,7 +155,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.side }}
+          name: verify-${{ matrix.side }}-${{ matrix.part }}
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 2
@@ -151,15 +172,16 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: plan}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: {name: candidate, path: reports/candidate}
-      - if: needs.prepare.outputs.mode == 'merge'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: {name: baseline, path: reports/baseline}
+        with: {pattern: 'verify-*', path: reports}
       - id: check
         env:
           REVIEWED_TREE: ${{ vars.DS_MIGRATION_REVIEWED_TREE }}
           VERIFICATION_JOB: ${{ needs.verify.result }}
         run: python3 .github/ds/evaluate.py
+      - if: steps.check.outputs.result == 'verified'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        continue-on-error: true
+        with: {name: ds-web-times, path: reports/web-times.json, retention-days: 30}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: {name: findings, path: findings.json}
       - if: vars.DS_MODE == 'stage' && steps.check.outputs.result != 'verified'

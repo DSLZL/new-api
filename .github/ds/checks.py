@@ -45,8 +45,7 @@ def modified_tests(path, upstream, original, proposed):
     return sorted(k for k in local if before[k] != after.get(k))
 
 
-def read_reports(folder):
-    folder = Path(folder)
+def read_reports(folder, web_folders):
     results = {}
     for module in ("root", "relaykit", "tokenkit", "pluginkit"):
         report = folder / f"{module}.jsonl"
@@ -62,15 +61,33 @@ def read_reports(folder):
             results.setdefault(key, Counter())[row["Action"]] += 1
         if not packages:
             raise MissingReport(module)
-    web = json.loads((folder / "web.json").read_text(encoding="utf-8"))
-    if not web["testResults"] or not web["numTotalTests"]:
-        raise MissingReport("web")
-    for suite in web["testResults"]:
-        name = "web/" + suite["name"].replace("\\", "/").rsplit("/web/", 1)[-1]
-        for case in suite["assertionResults"]:
-            key = ("web", name, *case["ancestorTitles"], case["title"])
-            results.setdefault(key, Counter())[case["status"]] += 1
-    return results
+    seen = set()
+    times = {}
+    inventory = None
+    for part in web_folders:
+        files = json.loads((part / "files.json").read_text(encoding="utf-8"))
+        if not files or (inventory is not None and files != inventory):
+            raise MissingReport("Inconsistent Vitest file lists")
+        inventory = files
+        web = json.loads((part / "web.json").read_text(encoding="utf-8"))
+        if not web["testResults"] or web["numTotalTests"] != sum(
+                len(suite["assertionResults"]) for suite in web["testResults"]):
+            raise MissingReport("web")
+        for suite in web["testResults"]:
+            name = suite["name"].replace("\\", "/").split("/web/", 1)[-1]
+            if name in seen or not suite["assertionResults"]:
+                raise MissingReport(name)
+            seen.add(name)
+            start, end = suite.get("startTime"), suite.get("endTime")
+            if (isinstance(start, (int, float)) and isinstance(end, (int, float))
+                    and 0 <= start <= end < float("inf")):
+                times[name] = round(end - start)
+            for case in suite["assertionResults"]:
+                key = ("web", "web/" + name, *case["ancestorTitles"], case["title"])
+                results.setdefault(key, Counter())[case["status"]] += 1
+    if sorted(seen) != inventory:
+        raise MissingReport("Incomplete Vitest coverage")
+    return results, times
 
 
 def protected_results(path, results, tests):

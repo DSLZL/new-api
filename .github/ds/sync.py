@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+from shards import WEB_PARTS
 
 REPO = "DSLZL/new-api"
 UPSTREAM = "QuantumNous/new-api"
@@ -177,6 +178,7 @@ def prepare():
         git("bundle", "create", "candidate.bundle", "refs/ds/candidate", "^" + head)
     Path("plan.json").write_text(json.dumps(data))
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print("parts=" + json.dumps(["go", *WEB_PARTS]), file=output)
         print("mode=" + data["mode"], file=output)
         print("tag=" + data["target"]["tag"] + "-DS", file=output)
         print("sha=" + data.get("sha", head), file=output)
