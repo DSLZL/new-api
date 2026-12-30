@@ -171,7 +171,11 @@ export function PancakeExchangeDialog({
         if (!processing) onOpenChange(open)
       }}
       title={t('Confirm Payment')}
-      description={t('You have 30 minutes to pay after creating the order.')}
+      description={
+        pancakeMethod
+          ? t('Review your payment details')
+          : t('You have 30 minutes to pay after creating the order.')
+      }
       contentClassName='sm:max-w-md'
       footer={
         <>
@@ -206,7 +210,9 @@ export function PancakeExchangeDialog({
               }
             }}
           >
-            {t('Confirm Payment')}
+            {processing && pancakeMethod
+              ? t('Preparing QR code…')
+              : t('Confirm Payment')}
           </Button>
         </>
       }

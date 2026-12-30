@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { ExternalLink, RefreshCw } from 'lucide-react'
+import { Clock3, ExternalLink, RefreshCw } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -30,6 +31,7 @@ import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { formatTimeStr } from '@/lib/format'
 
 import { getUserBillingHistory, isApiSuccess } from '../../api'
 import { PAYMENT_TYPES } from '../../constants'
@@ -46,8 +48,12 @@ interface Props {
 
 export function PancakeCheckoutDialog(props: Props) {
   const { t } = useTranslation()
-  const { orderId, method, expiresAt, url } = props.checkout
+  const { orderId, method, expiresAt, url, paymentCode, qrExpiresAt } =
+    props.checkout
   const [expired, setExpired] = useState(false)
+  const [qrExpired, setQrExpired] = useState(
+    () => qrExpiresAt !== undefined && qrExpiresAt <= Date.now()
+  )
   const [loading, setLoading] = useState(true)
   const { onPaid } = props
   useEffect(() => {
@@ -57,6 +63,16 @@ export function PancakeCheckoutDialog(props: Props) {
     )
     return () => clearTimeout(timer)
   }, [expiresAt])
+
+  // A channel's code can expire before the wallet order. Keep checking credit.
+  useEffect(() => {
+    if (!qrExpiresAt) return
+    const timer = setTimeout(
+      () => setQrExpired(true),
+      Math.max(0, qrExpiresAt - Date.now())
+    )
+    return () => clearTimeout(timer)
+  }, [qrExpiresAt])
 
   // The provider page and return URL cannot establish that quota was credited.
   const order = useQuery({
@@ -90,7 +106,7 @@ export function PancakeCheckoutDialog(props: Props) {
   let status = order.data ?? 'pending'
   if (expired && status === 'pending') status = 'expired'
   const badge = getStatusConfig(status)
-  const frameUrl = status === 'pending' ? url : undefined
+  const frameUrl = !method && status === 'pending' ? url : undefined
   let title = 'Waffo Pancake'
   if (method === 'wechat') title = t('WeChat Pay')
   if (method === 'alipay') title = t('Alipay')
@@ -113,9 +129,70 @@ export function PancakeCheckoutDialog(props: Props) {
       copyable={false}
     />
   )
-  const checking =
+  const scan =
+    method === 'wechat' ? t('Scan with WeChat Pay') : t('Scan with Alipay')
+  if (
+    method &&
+    paymentCode &&
+    qrExpiresAt &&
+    !qrExpired &&
+    status === 'pending'
+  ) {
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) props.onClose()
+        }}
+        title={
+          <span className='flex items-center justify-center gap-2'>
+            <span aria-hidden>
+              {getPaymentIcon(
+                method === 'wechat' ? 'wxpay' : 'alipay',
+                'size-6'
+              )}
+            </span>
+            {scan}
+          </span>
+        }
+        description={t('Valid until {{time}}', {
+          time: formatTimeStr(new Date(qrExpiresAt)),
+        })}
+        contentClassName='w-[calc(100vw-2rem)] max-w-sm gap-4 sm:max-w-sm'
+        headerClassName='items-center gap-2 pt-2 text-center'
+        bodyClassName='flex flex-col items-center gap-4 pb-2'
+      >
+        <div className='rounded-2xl bg-white shadow-sm ring-1 ring-black/10'>
+          <QRCodeSVG
+            role='img'
+            aria-label={scan}
+            value={paymentCode}
+            size={240}
+            marginSize={4}
+            level='M'
+            className='size-[min(15rem,68vw,48dvh)] rounded-2xl'
+          />
+        </div>
+        <div
+          role='status'
+          className='text-muted-foreground flex items-center gap-2 text-sm'
+        >
+          <Clock3 className='size-4' aria-hidden />
+          {order.isError
+            ? t('Failed to load billing history')
+            : t('Waiting for payment')}
+        </div>
+      </Dialog>
+    )
+  }
+  let checking =
     status === 'pending' && t('Checking this order. Please do not pay again.')
-  if (props.inline && !url) {
+  if (method && status === 'pending') {
+    checking = paymentCode
+      ? t('Payment QR code expired')
+      : t('Payment QR code unavailable. Checking this order.')
+  }
+  if (props.inline && !url && !method) {
     if (status === 'success') return null
     return (
       <Alert role='status' className='gap-2'>

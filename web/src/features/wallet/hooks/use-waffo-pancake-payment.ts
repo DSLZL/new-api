@@ -53,6 +53,25 @@ function isSafeCheckoutUrl(value: string): boolean {
   }
 }
 
+// Only request an external app for known payment payloads. Never navigate to
+// a QR's web address, or treat an arbitrary scheme as an app launch.
+function paymentAppUrl(method: PancakeMethod, code: string) {
+  if (method === 'wechat') {
+    return /^weixin:\/\/wxpay\/bizpayurl\?pr=[\w-]+$/.test(code)
+      ? code
+      : undefined
+  }
+  if (
+    /^[a-zA-Z0-9_-]{6,128}$/.test(code) ||
+    /^https:\/\/(?:qr\.alipay(?:plus)?\.com|global\.alipay\.com)\/[\w-]+(?:\?[^\s#]*)?$/.test(
+      code
+    ) ||
+    /^000201[\x20-\x7e]+6304[0-9a-f]{4}$/i.test(code)
+  ) {
+    return `alipays://platformapi/startapp?appId=10000007&actionType=route&qrcode=${encodeURIComponent(code)}`
+  }
+}
+
 function getErrorMessage(message: string | undefined, data: unknown): string {
   if (typeof data === 'string' && data.trim()) {
     return data
@@ -94,7 +113,9 @@ export function usePancakeCheckout(userId: number) {
       } catch {
         // Storage may be blocked by the browser.
       }
-      setCheckout(pending)
+      setCheckout((active) =>
+        active && active.orderId === pending?.orderId ? active : pending
+      )
     }
     resume()
     window.addEventListener('pageshow', resume)
@@ -102,17 +123,28 @@ export function usePancakeCheckout(userId: number) {
   }, [key])
 
   function onCheckout(order: PancakeCheckout) {
-    const { url, orderId, expiresAt } = order
-    if (!url || !sameTab) {
+    const { url, orderId, expiresAt, method, paymentCode } = order
+    if (method || !url || !sameTab) {
       setCheckout(order)
-      return
+      if (!sameTab || !method || !paymentCode) return
     }
     try {
       sessionStorage.setItem(key, JSON.stringify({ orderId, expiresAt }))
     } catch {
       // Checkout still works without storage. The wallet refreshes on load.
     }
-    window.location.assign(url)
+    if (method && paymentCode) {
+      const appUrl = paymentAppUrl(method, paymentCode)
+      if (appUrl) {
+        try {
+          window.location.assign(appUrl)
+        } catch {
+          // Some browsers block app launches. Keep the same QR visible.
+        }
+      }
+    } else if (!method && url) {
+      window.location.assign(url)
+    }
   }
 
   function closeCheckout() {
@@ -150,7 +182,12 @@ export function useWaffoPancakePayment(
             : request
         const response = await requestWaffoPancakePayment(
           method
-            ? { ...input, checkout_method: method, billing_country: 'CN' }
+            ? {
+                ...input,
+                checkout_method: method,
+                billing_country: 'CN',
+                inline_qr: true,
+              }
             : input
         )
         if (
@@ -176,13 +213,37 @@ export function useWaffoPancakePayment(
               typeof data.expires_at === 'string'
                 ? Date.parse(data.expires_at)
                 : Number(data.expires_at) * 1000
-            if (
-              Number.isFinite(expiresAt) &&
-              expiresAt > Date.now() &&
-              (data.checkout_pending || (url && isSafeCheckoutUrl(url)))
-            ) {
-              onCheckout({ orderId: data.order_id, expiresAt, url, method })
-              return true
+            if (Number.isFinite(expiresAt) && expiresAt > Date.now()) {
+              const order = { orderId: data.order_id, expiresAt, method }
+              if (data.checkout_pending) {
+                onCheckout(order)
+                return true
+              }
+              if (
+                method &&
+                typeof data.payment_code === 'string' &&
+                data.payment_code.length > 0 &&
+                data.payment_code.length <= 2048
+              ) {
+                const qrExpiresAt = Math.min(
+                  expiresAt,
+                  Number(data.qr_expires_at) * 1000
+                )
+                if (qrExpiresAt > Date.now()) {
+                  onCheckout({
+                    ...order,
+                    paymentCode: data.payment_code,
+                    qrExpiresAt,
+                  })
+                } else {
+                  onCheckout(order)
+                }
+                return true
+              }
+              if (!method && url && isSafeCheckoutUrl(url)) {
+                onCheckout({ ...order, url })
+                return true
+              }
             }
           }
           toast.error(i18next.t('Invalid payment redirect URL'))

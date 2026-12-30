@@ -100,7 +100,12 @@ export function PaymentConfirmDialog({
   const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!processing) onOpenChange(next)
+      }}
+    >
       <AlertDialogContent className='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-md'>
         <AlertDialogHeader>
           <AlertDialogTitle className='text-xl font-semibold'>
@@ -201,7 +206,9 @@ export function PaymentConfirmDialog({
             }
           >
             {processing && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
-            {t('Confirm Payment')}
+            {processing && paymentMethod?.pancakeMethod
+              ? t('Preparing QR code…')
+              : t('Confirm Payment')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -29,6 +29,7 @@ type WaffoPancakePayRequest struct {
 	Confirmation   string `json:"confirmation"`
 	CheckoutMethod string `json:"checkout_method"`
 	BillingCountry string `json:"billing_country"`
+	InlineQR       bool   `json:"inline_qr"`
 }
 
 func RequestWaffoPancakeAmount(c *gin.Context) {
@@ -399,7 +400,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Invalid top-up amount"))
 		return
 	}
-	if req.CheckoutMethod != "" || req.BillingCountry != "" {
+	if req.InlineQR || req.CheckoutMethod != "" || req.BillingCountry != "" {
 		eligible := (q.Currency == "CNY" || q.Currency == "USD") && req.BillingCountry == "CN"
 		switch req.CheckoutMethod {
 		case "wechat":
@@ -421,6 +422,10 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	email := strings.TrimSpace(getWaffoPancakeBuyerEmail(user))
 	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email || len(email) > 64 {
 		email = ""
+	}
+	if req.InlineQR && email == "" {
+		paymentError(c, common.NewMessage("Bind an email address or choose another payment method."))
+		return
 	}
 	now := time.Now()
 	amount := normalizeWaffoPancakeTopUpAmount(req.Amount)
@@ -501,7 +506,16 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		// Persist the session before handing the order to the payment provider.
 		session.CheckoutURL = session.PersonalCheckoutURL(c.Request.Context(), q.Environment, tradeNo)
 	}
-	if session.CheckoutURL == "" {
+	if req.InlineQR {
+		code, err := service.PancakePaymentCode(c.Request.Context(), session.CheckoutURL, q.Environment, req.CheckoutMethod)
+		if err != nil {
+			// An order can already exist. Never expose the hosted URL or create a replacement.
+			data["checkout_pending"] = true
+		} else {
+			data["payment_code"] = code.Value
+			data["qr_expires_at"] = min(topUp.ExpiresAt, code.ExpiresAt.Unix())
+		}
+	} else if session.CheckoutURL == "" {
 		data["checkout_pending"] = true
 	} else {
 		data["checkout_url"] = session.CheckoutURL

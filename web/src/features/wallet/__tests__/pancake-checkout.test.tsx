@@ -135,18 +135,19 @@ it.each([
   expect(start).not.toHaveBeenCalled()
 })
 
-it('takes mobile buyers to the selected Pancake page and restores only their original order on return', async () => {
+it('opens only the WeChat app and keeps the QR in memory if the phone returns to the wallet', async () => {
   const assign = vi.fn()
   vi.stubGlobal('innerWidth', 390)
   vi.stubGlobal('location', { ...window.location, assign })
-  const url = 'https://cashier.waffo.com/pay?session=private'
+  const code = 'weixin://wxpay/bizpayurl?pr=test_payment'
   const expiresAt = Date.now() + 60000
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       message: 'success',
       data: {
         order_id: 'wallet-42',
-        checkout_url: url,
+        payment_code: code,
+        qr_expires_at: Math.floor(expiresAt / 1000),
         expires_at: new Date(expiresAt).toISOString(),
       },
     },
@@ -158,18 +159,15 @@ it('takes mobile buyers to the selected Pancake page and restores only their ori
   await act(async () => {
     await wallet.result.current.processWaffoPancakePayment(10)
   })
-  expect(assign).toHaveBeenCalledWith(url)
-  expect(wallet.result.current.checkout).toBeUndefined()
+  expect(assign).toHaveBeenCalledWith(code)
+  expect(wallet.result.current.checkout?.paymentCode).toEqual(code)
   const stored = sessionStorage.getItem(sessionStorage.key(0) ?? '')
   expect(JSON.parse(stored ?? 'null')).toEqual({
     orderId: 'wallet-42',
     expiresAt,
   })
   fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }))
-  expect(wallet.result.current.checkout).toEqual({
-    orderId: 'wallet-42',
-    expiresAt,
-  })
+  expect(wallet.result.current.checkout?.paymentCode).toEqual(code)
   wallet.unmount()
 
   const other = renderHook(() => usePancakeCheckout(8))
@@ -189,6 +187,66 @@ it('takes mobile buyers to the selected Pancake page and restores only their ori
   expect(assign).toHaveBeenCalledOnce()
 })
 
+it.each([
+  ['https://qr.alipay.com/order123', true],
+  ['AlipayQR1234567890', true],
+  ['000201010212PAYLOAD6304ABCD', true],
+  ['https://qr.alipay.com.attacker.invalid/order123', false],
+  ['javascript:alert(1)', false],
+  ['weixin://wxpay/bizpayurl?pr=other', false],
+] as const)(
+  'keeps Alipay in the wallet when a phone blocks the app (%s)',
+  async (code, launch) => {
+    const assign = vi.fn(() => {
+      throw new Error('Blocked by browser')
+    })
+    vi.stubGlobal('innerWidth', 390)
+    vi.stubGlobal('location', { ...window.location, assign })
+    const wallet = renderHook(() => usePancakeCheckout(7))
+    act(() =>
+      wallet.result.current.onCheckout({
+        orderId: 'wallet-alipay',
+        method: 'alipay',
+        paymentCode: code,
+        expiresAt: Date.now() + 60000,
+      })
+    )
+    if (launch) {
+      expect(assign).toHaveBeenCalledWith(
+        `alipays://platformapi/startapp?appId=10000007&actionType=route&qrcode=${encodeURIComponent(code)}`
+      )
+    } else {
+      expect(assign).not.toHaveBeenCalled()
+    }
+    expect(wallet.result.current.checkout?.paymentCode).toEqual(code)
+  }
+)
+
+it('does not resubmit a confirmation while waiting for its code', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      message: 'success',
+      data: {
+        order_id: 'order-pending',
+        checkout_pending: true,
+        expires_at: '2099-01-01T00:00:00Z',
+      },
+    },
+  })
+  const start = vi.fn()
+  const hook = renderHook(() => useWaffoPancakePayment(start, 'wechat'))
+  await act(async () => {
+    await Promise.all([
+      hook.result.current.processWaffoPancakePayment(10),
+      hook.result.current.processWaffoPancakePayment(10),
+    ])
+  })
+  expect(post).toHaveBeenCalledOnce()
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({ orderId: 'order-pending', method: 'wechat' })
+  )
+})
+
 function history(
   status: string,
   trade = 'wallet-42',
@@ -202,7 +260,7 @@ function history(
   }
 }
 
-function openCheckout(url?: string, inline = false) {
+function openCheckout(url?: string, inline = false, paymentCode?: string) {
   const onPaid = vi.fn()
   const onClose = vi.fn()
   const client = new QueryClient()
@@ -211,8 +269,10 @@ function openCheckout(url?: string, inline = false) {
       <PancakeCheckoutDialog
         inline={inline}
         checkout={{
-          method: 'wechat',
+          method: paymentCode ? 'wechat' : undefined,
           url,
+          paymentCode,
+          qrExpiresAt: Date.now() + 20_000,
           orderId: 'wallet-42',
           expiresAt: Date.now() + 60_000,
         }}
@@ -224,7 +284,41 @@ function openCheckout(url?: string, inline = false) {
   return { onPaid, onClose, unmount: view.unmount }
 }
 
-it('keeps checkout inside the wallet and only refreshes after this Pancake credit succeeds', async () => {
+it.each([false, true])(
+  'shows the code without a cashier and hides it at expiry (mobile=%s)',
+  async (mobile) => {
+    vi.useFakeTimers({
+      toFake: [
+        'Date',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+      ],
+    })
+    vi.spyOn(api, 'get').mockResolvedValue(history('pending'))
+    const post = vi.spyOn(api, 'post')
+    const { unmount } = openCheckout(
+      undefined,
+      mobile,
+      'weixin://wxpay/bizpayurl?pr=test_payment'
+    )
+    expect(
+      screen.getByRole('img', { name: 'Scan with WeChat Pay' })
+    ).toBeVisible()
+    expect(screen.queryByTitle('Waffo Pancake')).toBeNull()
+    expect(screen.queryByRole('link')).toBeNull()
+    await act(async () => vi.advanceTimersByTimeAsync(20_100))
+    expect(
+      screen.queryByRole('img', { name: 'Scan with WeChat Pay' })
+    ).toBeNull()
+    expect(screen.getByText('Payment QR code expired')).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+    unmount()
+  }
+)
+
+it('keeps other methods inside the wallet and only refreshes after this Pancake credit succeeds', async () => {
   const user = userEvent.setup()
   const get = vi
     .spyOn(api, 'get')

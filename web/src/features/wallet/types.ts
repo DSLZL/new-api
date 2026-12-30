@@ -83,6 +83,8 @@ export type WaffoPancakePaymentResponse = ApiResponse<
   | {
       checkout_url?: string
       checkout_pending?: boolean
+      payment_code?: string
+      qr_expires_at?: number
       session_id?: string
       expires_at?: number | string
       order_id?: string
@@ -129,6 +131,8 @@ export type PancakeMethod = 'wechat' | 'alipay'
 export interface PancakeCheckout {
   orderId: string
   url?: string
+  paymentCode?: string
+  qrExpiresAt?: number
   expiresAt: number
   method?: PancakeMethod
 }
@@ -254,7 +258,11 @@ export interface WaffoPaymentRequest {
 export type WaffoPancakePaymentRequest = (
   | { amount: number }
   | (PancakeInput & { confirmation: string })
-) & { checkout_method?: PancakeMethod; billing_country?: 'CN' }
+) & {
+  checkout_method?: PancakeMethod
+  billing_country?: 'CN'
+  inline_qr?: boolean
+}
 
 /**
  * Amount calculation request

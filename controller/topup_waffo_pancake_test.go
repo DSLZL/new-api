@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"maps"
@@ -458,8 +459,71 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
 	var method string
 	var checkoutErr string
+	var inlineQR bool
+	qrSubmissions := 0
+	recoveryReads := 0
 	submissions := 0
 	setupPancakeCheckout(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "qr.alipayplus.com" {
+			assert.Equal(t, "/showQrImage", req.URL.Path)
+			assert.Empty(t, req.Header.Get("X-Order-Key"))
+			assert.Empty(t, req.Header.Get("Referer"))
+			// A PNG encoding https://qr.alipay.com/test-payment, as embedded by the image endpoint.
+			return pancakeTestResponse(200, `<html><body><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHsAAAB7AQAAAAB8vMLSAAABM0lEQVRIx+3VsbHDIAwAUPlc0NkLcOc16LxSWMDEC/ivpI41uGMB6Ci46Mu+5DtpPnIfCopXCCwkGehzBfhCExC6UkcfE4ATgqfsAxhtqYoBLMKIvOsLUPr7POVL4Gn12l4AyhhX6vPb1RvA+eAAXt/eEtQAXlht4TPPZ2gAxjRPDxWT6qVQ6jL3yWh+LicErzuciLMIzxgSWBQlNf2QGPAohBK6EpwQStwUuALjKx8CCDdVHdbFPLMuAHDI37fnkoTgudzi3fCxYii0zRyA8t8zNMHzTTl/1VKQAunBxM0AzGLY65QbIoCaSAi09xC3qfNnaTfgiHE0RCQhcM8RDCo4PEdOC8BSn6CCqhfAx7XEjK/ClUDpV27Tjxn0P+zz42H0WR9NOObHAPvQlcL3t3YJfgHqFcmhFidUfgAAAABJRU5ErkJggg=="></body></html>`), nil
+		}
+		if req.URL.Host == "cashier-sandbox.waffo.com" {
+			assert.Empty(t, req.Header.Get("Authorization"))
+			assert.Empty(t, req.Header.Get("X-Merchant-Id"))
+			if method == "alipay" {
+				if req.URL.Path == "/order-key-from-pancake" {
+					return pancakeTestResponse(200, `<script>const order={key:"order-key-from-pancake",mid:"merchant",lang:"zh-Hans",testMode:true,paymentOrderId:null,paymentInfo:{},payMethodGroups:[{list:[{countryCode:"CHN",id:"pm42",name:"ALIPAY",requiredParams:{},requiredParamsDetail:{},needChannelDecision:false,channelIds:["ch1"],channelPreParams:null,availableForNow:true}]}]}</script>`), nil
+				}
+				if req.Method == http.MethodGet {
+					assert.True(t, strings.HasSuffix(req.URL.Path, "/getCashierOrderRemote"))
+					assert.Equal(t, "order-key-from-pancake", req.Header.Get("X-Order-Key"))
+					recoveryReads++
+					if checkoutErr == "submit timeout" {
+						return nil, context.DeadlineExceeded
+					}
+				} else {
+					qrSubmissions++
+					assert.Equal(t, http.MethodPost, req.Method)
+					assert.True(t, strings.HasSuffix(req.URL.Path, "/submitPaymentRemote"))
+					if checkoutErr == "submit timeout" || checkoutErr == "lost response" {
+						return nil, io.EOF
+					}
+					var post struct{ Payload string }
+					require.NoError(t, common.DecodeJson(req.Body, &post))
+					payload, err := base64.RawURLEncoding.DecodeString(post.Payload)
+					require.NoError(t, err)
+					assert.JSONEq(t, `[{"orderKey":1,"payMethodId":2,"requiredParamValueMap":3,"channelIds":4,"country":6,"frozenDisplayLang":7},"order-key-from-pancake","pm42",{},[5],"ch1","CHN","zh-Hans"]`, string(payload))
+				}
+				return pancakeTestResponse(200, `{"type":"result","data":"[{\"_\":1},{\"data\":2},{\"key\":3,\"mid\":4,\"payMethodName\":5,\"paymentInfo\":6},\"order-key-from-pancake\",\"merchant\",\"ALIPAY\",{\"codeType\":7,\"code\":8,\"channelExpireTime\":9,\"mockRequest\":10},\"QR_CODE\",\"https://qr.alipayplus.com/showQrImage?code=TEST&picSize=M\",4070908800000,true]"}`), nil
+			}
+			assert.Equal(t, http.MethodGet, req.Method)
+			if req.URL.Path == "/order-key-from-pancake" {
+				return pancakeTestResponse(200, `<script>const order={key:"order-key-from-pancake",mid:"merchant",payMethodName:"WECHATPAY",paymentInfo:{mockRequest:true,code:a,codeType:"QR_CODE"}}</script>`), nil
+			}
+			assert.True(t, strings.HasSuffix(req.URL.Path, "/getCashierOrderRemote"))
+			assert.Equal(t, "order-key-from-pancake", req.Header.Get("X-Order-Key"))
+			assert.Equal(t, "merchant", req.Header.Get("X-Mid"))
+			data := `[{"_":1},{"data":2},{"order":3},{"key":4,"mid":5,"payMethodName":6,"paymentInfo":7},"order-key-from-pancake","merchant","WECHATPAY",{"codeType":8,"code":9,"channelExpireTime":10,"mockRequest":11},"QR_CODE","https://example.test/mock-pay",4070908800000,true]`
+			switch checkoutErr {
+			case "wrong order":
+				data = strings.Replace(data, "order-key-from-pancake", "another-order", 1)
+			case "wrong method":
+				data = strings.Replace(data, "WECHATPAY", "ALIPAY", 1)
+			case "expired":
+				data = strings.Replace(data, "4070908800000", "1234", 1)
+			case "bad reference":
+				data = strings.Replace(data, `"code":9`, `"code":-1`, 1)
+			case "wrong merchant":
+				data = strings.Replace(data, "merchant", "other", 1)
+			case "wrong environment":
+				data = strings.Replace(data, "true", "null", 1)
+			}
+			return pancakeTestResponse(200, fmt.Sprintf(`{"type":"result","data":%q}`, data)), nil
+		}
 		var payload struct {
 			BuyerIdentity, BuyerEmail, CheckoutSessionID, Language, UserTerminal string
 			SuccessURL                                                           string
@@ -513,6 +577,9 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 			case "untrusted":
 				return pancakeTestResponse(200, `{"data":{"checkoutUrl":"https://cashier-sandbox.waffo.com.example.com"}}`), nil
 			}
+			if inlineQR {
+				return pancakeTestResponse(200, `{"data":{"checkoutUrl":"https://cashier-sandbox.waffo.com/order-key-from-pancake"}}`), nil
+			}
 			return pancakeTestResponse(200, `{"data":{"checkoutUrl":"https://cashier-sandbox.waffo.com/pay","nextCheckoutUrl":"https://pancake.waffo.ai/next"}}`), nil
 		}
 		return nil, fmt.Errorf("unexpected checkout endpoint %s", req.URL.Path)
@@ -521,7 +588,7 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Set("id", user.Id)
-		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":10,"checkout_method":%q,"billing_country":%q,"email":"wrong@example.com","buyer_identity":"wrong"}`, method, country)))
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":10,"checkout_method":%q,"billing_country":%q,"inline_qr":%t,"email":"wrong@example.com","buyer_identity":"wrong"}`, method, country, inlineQR)))
 		RequestWaffoPancakePay(c)
 		return rec.Body.String()
 	}
@@ -549,10 +616,39 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 		assert.NotContains(t, body, "checkout_url")
 		assert.NotContains(t, body, "buyer-fixture")
 	}
+	checkoutErr, inlineQR = "", true
+	body := pay("CN")
+	assert.Contains(t, body, `"payment_code":"https://example.test/mock-pay"`)
+	assert.NotContains(t, body, "checkout_url")
+	assert.NotContains(t, body, "order-key-from-pancake")
+	assert.NotContains(t, body, "buyer-fixture")
+	for _, checkoutErr = range []string{"wrong order", "wrong method", "wrong merchant", "wrong environment", "expired", "bad reference", "fields", "untrusted"} {
+		body = pay("CN")
+		assert.Contains(t, body, `"checkout_pending":true`, checkoutErr)
+		assert.NotContains(t, body, "payment_code", checkoutErr)
+		assert.NotContains(t, body, "checkout_url", checkoutErr)
+		assert.NotContains(t, body, "buyer-fixture", checkoutErr)
+	}
+	checkoutErr = ""
+	method = "alipay"
+	body = pay("CN")
+	assert.Contains(t, body, `"payment_code":"https://qr.alipay.com/test-payment"`)
+	assert.NotContains(t, body, "showQrImage")
+	assert.Equal(t, 1, qrSubmissions)
+	checkoutErr = "submit timeout"
+	assert.Contains(t, pay("CN"), `"checkout_pending":true`)
+	assert.Equal(t, 2, qrSubmissions)
+	checkoutErr = "lost response"
+	assert.Contains(t, pay("CN"), `"payment_code":"https://qr.alipay.com/test-payment"`)
+	assert.Equal(t, 3, qrSubmissions)
+	assert.Equal(t, 2, recoveryReads)
+	checkoutErr = ""
 	require.NoError(t, db.Model(&user).Update("email", "").Error)
 	user.Email = ""
+	assert.NotContains(t, pay("CN"), "order_id")
+	inlineQR = false
 	assert.Contains(t, pay("CN"), "https://pancake.waffo.ai/checkout/test#token=buyer-fixture")
-	assert.Equal(t, 5, submissions)
+	assert.Equal(t, 17, submissions)
 }
 
 func setupPancakeCheckout(t *testing.T, handler pancakeTestTransport) {

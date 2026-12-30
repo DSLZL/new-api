@@ -159,7 +159,8 @@ it('confirms the personal billing region before submitting a wallet checkout wit
     .mockResolvedValueOnce(
       success({
         order_id: 'trade-1',
-        checkout_url: 'https://cashier.waffo.com/pay',
+        payment_code: 'https://qr.alipay.com/test-order',
+        qr_expires_at: 4070908800,
         expires_at: '2099-01-01T00:00:00Z',
       })
     )
@@ -188,11 +189,12 @@ it('confirms the personal billing region before submitting a wallet checkout wit
     confirmation: 'original',
     checkout_method: 'alipay',
     billing_country: 'CN',
+    inline_qr: true,
   })
   expect(onCheckout).toHaveBeenCalledWith(
     expect.objectContaining({
       orderId: 'trade-1',
-      url: 'https://cashier.waffo.com/pay',
+      paymentCode: 'https://qr.alipay.com/test-order',
       method: 'alipay',
     })
   )
