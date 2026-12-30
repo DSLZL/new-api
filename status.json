@@ -1,37 +1,15 @@
 {
   "attempt": {
-    "result": "publishing",
+    "result": "published",
     "run": 52680780228
   },
-  "last_checked_at": "2026-12-30T04:56:40Z",
-  "pending": {
-    "before": {
-      "latest": "sha256:fd0ea42dcf8831cdab794f8959eac086c95608e137eba549b6362d0fa0e7ebbe",
-      "v1.0.0-rc.53-DS": "sha256:fd0ea42dcf8831cdab794f8959eac086c95608e137eba549b6362d0fa0e7ebbe"
-    },
-    "build": {
-      "commit_tag": "v1.0.0-rc.53-DS-37d85033c",
-      "digest": "sha256:248e5fe8e91619fd1fac6452a091184973715df0e720ad34c8d93b58cc2a1703",
-      "revision": "37d85033c85b29680456b1262da60abbef827967",
-      "sequence": 7,
-      "tag": "v1.0.0-rc.53-DS",
-      "upstream": {
-        "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
-        "tag": "v1.0.0-rc.53"
-      }
-    },
-    "first": false,
-    "target": {
-      "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
-      "tag": "v1.0.0-rc.53"
-    }
-  },
+  "last_checked_at": "2026-12-30T04:57:00Z",
   "published": {
-    "commit_tag": "v1.0.0-rc.53-DS-814e32ad7",
-    "digest": "sha256:fd0ea42dcf8831cdab794f8959eac086c95608e137eba549b6362d0fa0e7ebbe",
-    "published_at": "2026-12-29T19:22:53Z",
-    "revision": "814e32ad76680dc40df3b62ce94a9af138474307",
-    "sequence": 6,
+    "commit_tag": "v1.0.0-rc.53-DS-37d85033c",
+    "digest": "sha256:248e5fe8e91619fd1fac6452a091184973715df0e720ad34c8d93b58cc2a1703",
+    "published_at": "2026-12-30T04:56:59Z",
+    "revision": "37d85033c85b29680456b1262da60abbef827967",
+    "sequence": 7,
     "tag": "v1.0.0-rc.53-DS",
     "upstream": {
       "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
