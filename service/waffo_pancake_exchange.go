@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,11 +20,13 @@ import (
 )
 
 type PancakeExchangeSettings struct {
-	Enabled     bool              `json:"enabled"`
-	Environment string            `json:"environment"`
-	Source      string            `json:"source"`
-	Overrides   map[string]string `json:"overrides"`
-	TaxIncluded bool              `json:"tax_included"`
+	Enabled            bool              `json:"enabled"`
+	Environment        string            `json:"environment"`
+	Source             string            `json:"source"`
+	Overrides          map[string]string `json:"overrides"`
+	TaxIncluded        bool              `json:"tax_included"`
+	FallbackEmail      string            `json:"fallback_email,omitempty"`
+	FallbackEmailUseID bool              `json:"fallback_email_use_id,omitempty"`
 }
 
 var pancakeCurrencies = []string{"CNY", "USD", "EUR", "GBP", "HKD", "JPY"}
@@ -46,6 +49,12 @@ func (s *PancakeExchangeSettings) Validate() error {
 	}
 	if s.Source == "" {
 		s.Source = "frankfurter"
+	}
+	s.FallbackEmail = strings.TrimSpace(s.FallbackEmail)
+	if s.FallbackEmail == "" {
+		s.FallbackEmailUseID = false
+	} else if len(s.FallbackEmail) > 64 || strings.Count(s.FallbackEmail, "@") != 1 || common.Validate.Var(s.FallbackEmail, "email") != nil {
+		return common.NewMessage("Invalid email address")
 	}
 	// The pinned SDK cannot send taxIncluded. Never advertise an unverified gross price.
 	if s.TaxIncluded || (s.Environment != "prod" && s.Environment != "test") || (s.Source != "frankfurter" && s.Source != "wise") {

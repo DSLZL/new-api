@@ -247,20 +247,32 @@ func TestPancakeConfigRequiresRoot(t *testing.T) {
 	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.Option{}))
 	engine := gin.New()
 	SetApiRouter(engine)
-	user := model.User{Username: "member", Role: common.RoleCommonUser, Group: "default", Status: common.UserStatusEnabled}
-	require.NoError(t, model.DB.Create(&user).Error)
-	suffix, err := common.GenerateRandomCharsKey(43)
-	require.NoError(t, err)
-	raw := model.AccessTokenPrefix + suffix
-	token := model.UserAccessToken{Name: "member", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
-	require.NoError(t, token.SetScopes([]string{"profile:read"}))
-	require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
-	for _, endpoint := range []string{"catalog", "save"} {
-		req := httptest.NewRequest(http.MethodPost, "/api/option/waffo-pancake/"+endpoint, strings.NewReader(`{"merchant_id":"x","store_id":"s","product_id":"p","exchange":{"enabled":true}}`))
-		req.Header.Set("Authorization", "Bearer "+raw)
-		recorder := httptest.NewRecorder()
-		engine.ServeHTTP(recorder, req)
-		assert.Equal(t, http.StatusForbidden, recorder.Code)
+	for _, tc := range []struct {
+		name   string
+		role   int
+		scopes []string
+	}{
+		{"member", common.RoleCommonUser, []string{"profile:read"}},
+		{"admin", common.RoleAdminUser, []string{"option:read", "option:write"}},
+	} {
+		user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
+		require.NoError(t, model.DB.Create(&user).Error)
+		suffix, err := common.GenerateRandomCharsKey(43)
+		require.NoError(t, err)
+		raw := model.AccessTokenPrefix + suffix
+		token := model.UserAccessToken{Name: tc.name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+		require.NoError(t, token.SetScopes(tc.scopes))
+		require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+		for _, req := range []*http.Request{
+			httptest.NewRequest(http.MethodGet, "/api/option/", nil),
+			httptest.NewRequest(http.MethodPost, "/api/option/waffo-pancake/catalog", strings.NewReader(`{}`)),
+			httptest.NewRequest(http.MethodPost, "/api/option/waffo-pancake/save", strings.NewReader(`{"merchant_id":"x","store_id":"s","product_id":"p","exchange":{"enabled":true,"fallback_email":"orders@example.com"}}`)),
+		} {
+			req.Header.Set("Authorization", "Bearer "+raw)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			assert.Equal(t, http.StatusForbidden, recorder.Code, "%s %s", tc.name, req.URL.Path)
+		}
 	}
 	var count int64
 	require.NoError(t, model.DB.Model(&model.Option{}).Where(&model.Option{Key: "WaffoPancakeExchange"}).Count(&count).Error)

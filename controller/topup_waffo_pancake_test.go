@@ -93,6 +93,28 @@ func TestPancakeSettingsAndCatalog(t *testing.T) {
 	assert.NotContains(t, recorder.Body.String(), "wise-fixture")
 	assert.NotContains(t, recorder.Body.String(), "WaffoPancakeWiseToken")
 	assert.Contains(t, recorder.Body.String(), "WaffoPancakeExchange")
+	saveFallback := func(email string) string {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		body := fmt.Sprintf(`{"merchant_id":%q,"store_id":%q,"product_id":%q,"exchange":{"enabled":false,"fallback_email":%q,"fallback_email_use_id":true}}`,
+			setting.WaffoPancakeMerchantID, store, product, email)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/option/waffo-pancake/save", strings.NewReader(body))
+		SaveWaffoPancake(c)
+		return rec.Body.String()
+	}
+	assert.Contains(t, saveFallback("  orders@example.com "), `"message":"success"`)
+	for _, invalid := range []string{"not-an-email", "Admin <orders@example.com>", strings.Repeat("a", 53) + "@example.com"} {
+		assert.Contains(t, saveFallback(invalid), `"message_key":"Invalid email address"`)
+	}
+	saved, err := service.PancakeSettings()
+	require.NoError(t, err)
+	assert.Equal(t, "orders@example.com", saved.FallbackEmail)
+	assert.True(t, saved.FallbackEmailUseID)
+	assert.Contains(t, saveFallback(""), `"message":"success"`)
+	saved, err = service.PancakeSettings()
+	require.NoError(t, err)
+	assert.Empty(t, saved.FallbackEmail)
+	assert.False(t, saved.FallbackEmailUseID)
 	_, err = s.WalletCurrencies(t.Context(), false)
 	require.Error(t, err)
 	body = fmt.Sprintf(`{"data":{"stores":[{"id":%q,"status":"active","onetimeProducts":[{"id":%q,"status":"active","prices":[{"currency":"CNY"},{"currency":"JPY"},{"currency":"GBP"},{"currency":"HKD"},{"currency":"USD"},{"currency":"EUR"},{"currency":"XXX"}]}]}]}}`, store, product)
@@ -442,6 +464,7 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
 	user := model.User{Id: 9837, Username: "buyer", Email: "buyer@example.com", Group: "default", Status: common.UserStatusEnabled}
+	expectedEmail := user.Email
 	require.NoError(t, db.Create(&user).Error)
 	confirmPaymentComplianceForTest(t)
 	oldAddress, oldReturn := system_setting.ServerAddress, setting.WaffoPancakeReturnURL
@@ -521,6 +544,8 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 				data = strings.Replace(data, "merchant", "other", 1)
 			case "wrong environment":
 				data = strings.Replace(data, "true", "null", 1)
+			case "returned email":
+				data = strings.Replace(data, "mock-pay", "mock-pay?email=orders%40merchant.example", 1)
 			}
 			return pancakeTestResponse(200, fmt.Sprintf(`{"type":"result","data":%q}`, data)), nil
 		}
@@ -541,7 +566,7 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 			assert.Equal(t, service.WaffoPancakeBuyerIdentityFromUserID(user.Id), payload.BuyerIdentity)
 			return pancakeTestResponse(200, `{"data":{"token":"buyer-fixture","expiresAt":"2099-01-01T00:00:00Z"}}`), nil
 		case "/v1/actions/checkout/create-session":
-			assert.Equal(t, user.Email, payload.BuyerEmail)
+			assert.Equal(t, expectedEmail, payload.BuyerEmail)
 			assert.Equal(t, expectedReturn, payload.SuccessURL)
 			if method == "" {
 				assert.Empty(t, payload.IncludePaymentMethods)
@@ -563,7 +588,7 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 			assert.NotEmpty(t, req.Header.Get("X-Idempotency-Key"))
 			assert.Equal(t, "cs_local", payload.CheckoutSessionID)
 			assert.Equal(t, "zh-Hans", payload.Language)
-			assert.Equal(t, user.Email, payload.BuyerEmail)
+			assert.Equal(t, expectedEmail, payload.BuyerEmail)
 			assert.Equal(t, "web", payload.UserTerminal)
 			require.NotNil(t, payload.BillingDetail)
 			assert.Equal(t, "CN", payload.BillingDetail.Country)
@@ -588,7 +613,7 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Set("id", user.Id)
-		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":10,"checkout_method":%q,"billing_country":%q,"inline_qr":%t,"email":"wrong@example.com","buyer_identity":"wrong"}`, method, country, inlineQR)))
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":10,"checkout_method":%q,"billing_country":%q,"inline_qr":%t,"id":42,"email":"wrong@example.com","buyer_identity":"wrong"}`, method, country, inlineQR)))
 		RequestWaffoPancakePay(c)
 		return rec.Body.String()
 	}
@@ -616,6 +641,8 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 		assert.NotContains(t, body, "checkout_url")
 		assert.NotContains(t, body, "buyer-fixture")
 	}
+	const withID = `{"environment":"test","fallback_email":"orders@merchant.example","fallback_email_use_id":true}`
+	common.OptionMap["WaffoPancakeExchange"] = withID
 	checkoutErr, inlineQR = "", true
 	body := pay("CN")
 	assert.Contains(t, body, `"payment_code":"https://example.test/mock-pay"`)
@@ -644,11 +671,34 @@ func TestPancakeWalletDirectCheckout(t *testing.T) {
 	assert.Equal(t, 2, recoveryReads)
 	checkoutErr = ""
 	require.NoError(t, db.Model(&user).Update("email", "").Error)
-	user.Email = ""
+	expectedEmail = ""
+	common.OptionMap["WaffoPancakeExchange"] = `{"environment":"test"}`
 	assert.NotContains(t, pay("CN"), "order_id")
+	common.OptionMap["WaffoPancakeExchange"] = withID
 	inlineQR = false
 	assert.Contains(t, pay("CN"), "https://pancake.waffo.ai/checkout/test#token=buyer-fixture")
 	assert.Equal(t, 17, submissions)
+
+	inlineQR = true
+	expectedEmail = "9837@merchant.example"
+	body = pay("CN")
+	assert.Contains(t, body, `"payment_code":"https://qr.alipay.com/test-payment"`)
+	assert.NotContains(t, body, "merchant.example")
+	assert.NotContains(t, body, "session_id")
+	method, expectedEmail = "wechat", "orders@merchant.example"
+	common.OptionMap["WaffoPancakeExchange"] = `{"environment":"test","fallback_email":"orders@merchant.example"}`
+	body = pay("CN")
+	assert.Contains(t, body, `"payment_code":"https://example.test/mock-pay"`)
+	assert.NotContains(t, body, "merchant.example")
+	for _, checkoutErr = range []string{"fields", "returned email"} {
+		body = pay("CN")
+		assert.Contains(t, body, `"checkout_pending":true`)
+		assert.NotContains(t, body, "merchant.example")
+		assert.NotContains(t, body, "checkout_url")
+		assert.NotContains(t, body, "buyer-fixture")
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Empty(t, user.Email)
 }
 
 func setupPancakeCheckout(t *testing.T, handler pancakeTestTransport) {

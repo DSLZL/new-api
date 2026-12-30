@@ -162,3 +162,25 @@ it('lists only the bound product currencies, permits manual rates and never reve
   )
   expect(screen.queryByLabelText('USD → CNY')).toBeNull()
 })
+
+it('previews the user ID address and resets the switch when the fallback is cleared', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { message: 'success', data: { stores: [] } },
+  })
+  render(<Fixture />)
+  await user.click(
+    screen.getByRole('switch', { name: 'CNY-based wallet top-ups' })
+  )
+  const email = screen.getByLabelText('Fallback billing email')
+  const useID = screen.getByRole('switch', { name: 'Use the user ID before @' })
+  expect(useID).toHaveAttribute('data-disabled')
+  await user.type(email, 'orders@example.com')
+  expect(useID).toHaveAttribute('aria-checked', 'false')
+  await user.click(useID)
+  expect(screen.getByText(/12345@example.com/)).toBeVisible()
+  await user.clear(email)
+  expect(useID).toHaveAttribute('data-disabled')
+  expect(useID).toHaveAttribute('aria-checked', 'false')
+  expect(screen.queryByText(/12345@example.com/)).toBeNull()
+})

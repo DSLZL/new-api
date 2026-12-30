@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"strings"
 	"time"
 
@@ -153,6 +154,10 @@ func SaveWaffoPancake(c *gin.Context) {
 		req.Exchange,
 		req.WiseToken,
 	); err != nil {
+		if message, ok := errors.AsType[*common.Message](err); ok {
+			paymentError(c, message)
+			return
+		}
 		logger.LogError(c.Request.Context(), common.LogText(
 			"Waffo Pancake failed to save config store_id=%q product_id=%q",
 			req.StoreID, req.ProductID,
@@ -423,9 +428,18 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email || len(email) > 64 {
 		email = ""
 	}
-	if req.InlineQR && email == "" {
-		paymentError(c, common.NewMessage("Bind an email address or choose another payment method."))
-		return
+	// A hosted checkout would show the merchant's fallback address to the buyer.
+	useFallback := req.InlineQR && email == ""
+	if useFallback {
+		email = cfg.FallbackEmail
+		if cfg.FallbackEmailUseID {
+			_, domain, _ := strings.Cut(email, "@")
+			email = fmt.Sprintf("%d@%s", user.Id, domain)
+		}
+		if email == "" || len(email) > 64 {
+			paymentError(c, common.NewMessage("Bind an email address or choose another payment method."))
+			return
+		}
 	}
 	now := time.Now()
 	amount := normalizeWaffoPancakeTopUpAmount(req.Amount)
@@ -495,9 +509,11 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	}
 
 	data := gin.H{
-		"session_id": session.SessionID,
 		"expires_at": time.Unix(topUp.ExpiresAt, 0).UTC().Format(time.RFC3339),
 		"order_id":   tradeNo,
+	}
+	if !useFallback {
+		data["session_id"] = session.SessionID
 	}
 	if req.CheckoutMethod == "" {
 		// Keep the existing API contract for clients using the hosted checkout.
@@ -508,7 +524,14 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	}
 	if req.InlineQR {
 		code, err := service.PancakePaymentCode(c.Request.Context(), session.CheckoutURL, q.Environment, req.CheckoutMethod)
-		if err != nil {
+		if err == nil && useFallback {
+			// Never forward a payment link that echoes the private billing address.
+			decoded, decodeErr := url.PathUnescape(code.Value)
+			if decodeErr != nil || strings.Contains(strings.ToLower(decoded), strings.ToLower(email)) {
+				code = nil
+			}
+		}
+		if err != nil || code == nil {
 			// An order can already exist. Never expose the hosted URL or create a replacement.
 			data["checkout_pending"] = true
 		} else {

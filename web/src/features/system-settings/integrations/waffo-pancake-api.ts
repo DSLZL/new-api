@@ -29,6 +29,8 @@ export interface PancakeExchange {
   source: 'frankfurter' | 'wise'
   overrides: Record<string, string> | null
   tax_included: boolean
+  fallback_email?: string
+  fallback_email_use_id?: boolean
 }
 
 export interface CatalogProduct {

@@ -31,6 +31,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
 import { handleServerError } from '@/lib/handle-server-error'
 
+import { SettingsSwitchField } from '../components/settings-form-layout'
 import { removeTrailingSlash } from './utils'
 import {
   type CatalogStore,
@@ -411,6 +412,8 @@ export function WaffoPancakeSettingsSection({
       'WaffoPancakeExchange',
       JSON.stringify({ ...exchange, ...change })
     )
+  const fallbackEmail = exchange.fallback_email ?? ''
+  const fallbackDomain = fallbackEmail.split('@')[1]
   const wiseConfigured = values.WaffoPancakeWiseConfigured === 'true'
   const wiseAvailable =
     wiseConfigured || Boolean(values.WaffoPancakeWiseToken.trim())
@@ -682,6 +685,58 @@ export function WaffoPancakeSettingsSection({
               </div>
             ) : null}
           </div>
+        </div>
+        <div className='grid gap-4 border-t pt-4 lg:col-span-2 lg:grid-cols-2'>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='pancake-fallback-email'>
+              {t('Fallback billing email')}
+            </Label>
+            <Input
+              id='pancake-fallback-email'
+              type='email'
+              autoComplete='off'
+              aria-describedby='pancake-fallback-hint'
+              value={fallbackEmail}
+              onChange={(event) => {
+                const email = event.target.value.trim()
+                updateExchange({
+                  fallback_email: email,
+                  fallback_email_use_id:
+                    !!email && exchange.fallback_email_use_id,
+                })
+              }}
+            />
+            <p
+              id='pancake-fallback-hint'
+              className='text-muted-foreground text-xs'
+            >
+              {t(
+                'Only for WeChat Pay and Alipay QR top-ups when the user has no usable email. Leave blank to disable.'
+              )}
+            </p>
+          </div>
+          <SettingsSwitchField
+            controlId='pancake-fallback-email-id'
+            label={t('Use the user ID before @')}
+            disabled={!fallbackEmail}
+            checked={!!exchange.fallback_email_use_id}
+            onCheckedChange={(enabled) =>
+              updateExchange({ fallback_email_use_id: enabled })
+            }
+            description={
+              exchange.fallback_email_use_id &&
+              fallbackDomain && (
+                <span className='wrap-anywhere'>
+                  {t(
+                    'Make sure your domain can receive receipts at addresses like {{email}}.',
+                    {
+                      email: `12345@${fallbackDomain}`,
+                    }
+                  )}
+                </span>
+              )
+            }
+          />
         </div>
         <div className='grid gap-4 border-t pt-4 lg:col-span-2'>
           <div className='flex items-center justify-between gap-4'>
