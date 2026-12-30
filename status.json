@@ -1,9 +1,31 @@
 {
   "attempt": {
-    "result": "published",
-    "run": 52680780228
+    "result": "publishing",
+    "run": 52704491810
   },
-  "last_checked_at": "2026-12-30T04:57:00Z",
+  "last_checked_at": "2026-12-30T07:47:11Z",
+  "pending": {
+    "before": {
+      "latest": "sha256:248e5fe8e91619fd1fac6452a091184973715df0e720ad34c8d93b58cc2a1703",
+      "v1.0.0-rc.53-DS": "sha256:248e5fe8e91619fd1fac6452a091184973715df0e720ad34c8d93b58cc2a1703"
+    },
+    "build": {
+      "commit_tag": "v1.0.0-rc.53-DS-982405fa1",
+      "digest": "sha256:b9ee8f16aa2f3bb9fb6c1bb1d7e64cddbf59f7adc3ff9c450834abe1884242e9",
+      "revision": "982405fa111adca1bbb0d0c18566d774f33fba5a",
+      "sequence": 8,
+      "tag": "v1.0.0-rc.53-DS",
+      "upstream": {
+        "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
+        "tag": "v1.0.0-rc.53"
+      }
+    },
+    "first": false,
+    "target": {
+      "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
+      "tag": "v1.0.0-rc.53"
+    }
+  },
   "published": {
     "commit_tag": "v1.0.0-rc.53-DS-37d85033c",
     "digest": "sha256:248e5fe8e91619fd1fac6452a091184973715df0e720ad34c8d93b58cc2a1703",
