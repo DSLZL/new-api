@@ -1,9 +1,18 @@
 {
   "attempt": {
-    "result": "noop",
-    "run": 52927684710
+    "pr": 1,
+    "result": "blocked",
+    "run": 52999872834
   },
-  "last_checked_at": "2026-12-31T08:00:58Z",
+  "blocked": {
+    "pr": 1,
+    "revision": "982405fa111adca1bbb0d0c18566d774f33fba5a",
+    "target": {
+      "sha": "6c4073c5522ea6324d5933aa2bce558573e1deda",
+      "tag": "v1.0.0"
+    }
+  },
+  "last_checked_at": "2026-12-31T16:30:41Z",
   "published": {
     "commit_tag": "v1.0.0-rc.53-DS-982405fa1",
     "digest": "sha256:b9ee8f16aa2f3bb9fb6c1bb1d7e64cddbf59f7adc3ff9c450834abe1884242e9",
@@ -18,7 +27,7 @@
   },
   "schema_version": 1,
   "target": {
-    "sha": "0143253591179419b6a1a374ee8e350018dd6c66",
-    "tag": "v1.0.0-rc.53"
+    "sha": "6c4073c5522ea6324d5933aa2bce558573e1deda",
+    "tag": "v1.0.0"
   }
 }
