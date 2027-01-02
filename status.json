@@ -2,7 +2,7 @@
   "attempt": {
     "pr": 1,
     "result": "blocked",
-    "run": 53233034749
+    "run": 53277432499
   },
   "blocked": {
     "pr": 1,
@@ -12,7 +12,7 @@
       "tag": "v1.0.0"
     }
   },
-  "last_checked_at": "2027-01-02T02:02:01Z",
+  "last_checked_at": "2027-01-02T09:19:26Z",
   "published": {
     "commit_tag": "v1.0.0-rc.53-DS-982405fa1",
     "digest": "sha256:b9ee8f16aa2f3bb9fb6c1bb1d7e64cddbf59f7adc3ff9c450834abe1884242e9",
